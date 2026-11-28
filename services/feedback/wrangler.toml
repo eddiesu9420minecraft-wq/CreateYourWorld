@@ -35,10 +35,23 @@ OFFICIAL_MAINTAINER_USER_IDS = ""
 TURNSTILE_SITE_KEY = ""
 # Sender of Resend mails.
 MAIL_FROM = ""
-# Legal manifests: JSON arrays of {doc, version, language, sha256, status, effective_at}. Only the Owner sets
-# status "effective". Empty → no documents (development falls back to built-in draft entries).
-LEGAL_MANIFEST_OFFICIAL = ""
+# ---- Keys: NO root private key is ever given to this Worker. ------------------------------------------------
+# The Pikara official root key and the CE root key stay OFFLINE with the Owner (README "Key ceremony").
+# Official legal manifest, pre-signed OFFLINE with the Pikara key and served byte-for-byte:
+#   {"manifest":"<exact JSON string {version:1, scope:\"official\", docs:[…]}>","signature":"<minisign>"}
+# Empty → 503 legal_unavailable in production (development serves the bundled drafts unsigned).
+LEGAL_MANIFEST_OFFICIAL_SIGNED = ""
+# Optional Pikara PUBLIC key (minisign); when set, a manifest whose signature doesn't verify is refused.
+OFFICIAL_LEGAL_PUBLIC_KEY = ""
+# CE legal entries [{doc, version, language, sha256, status, effective_at}], signed online by the short-term CE key.
+# Only the Owner sets status "effective".
 LEGAL_MANIFEST_CE = ""
+# Short-term CE signing certificate, issued OFFLINE by the CE root:
+#   {"cert":"<JSON {version:1, type:\"cyw-ce-signing-key\", serial, key_id, public_key, not_before, not_after, purposes}>","signature":"<minisign by CE root>"}
+CE_SIGNING_CERT = ""
+# CE revocation list, issued OFFLINE by the CE root:
+#   {"list":"<JSON {version:1, type:\"cyw-ce-revocations\", sequence, issued_at, revoked:[{serial, key_id, reason}]}>","signature":"<minisign by CE root>"}
+CE_REVOCATIONS = ""
 PRODUCTS = '''{"PikaraScienceStudio":{"name":"Pikara Science Studio","repo":"eddiesu9420minecraft-wq/PikaraScienceStudio"},"runX":{"name":"runX","repo":"eddiesu9420minecraft-wq/runX"},"CreateYourWorld":{"name":"Create Your World","repo":"eddiesu9420minecraft-wq/CreateYourWorld"},"CreateYourWorldStudio":{"name":"Create Your World Studio","repo":"eddiesu9420minecraft-wq/CreateYourWorldStudio"}}'''
 
 # Secrets (documented only, never set here; `wrangler secret put` only after the user approves deployment):
@@ -48,5 +61,7 @@ PRODUCTS = '''{"PikaraScienceStudio":{"name":"Pikara Science Studio","repo":"edd
 #   TURNSTILE_SECRET_KEY        - Cloudflare Turnstile secret (siteverify)
 #   IP_HASH_SECRET              - HMAC key for ip_h (daily-rotating IP hash); raw IPs are never stored
 #   TOTP_ENCRYPTION_KEY         - encrypts TOTP secrets at rest (AES-GCM)
-#   OFFICIAL_LEGAL_SIGNING_KEY  - unencrypted minisign secret key (minisign -G -W); empty → manifest unsigned
-#   CE_ROOT_SIGNING_KEY         - unencrypted minisign secret key of the CE root (signs the CE index + CE manifest)
+#   CE_SIGNING_KEY              - SHORT-TERM CE signing key (unencrypted minisign secret key), certified by CE_SIGNING_CERT;
+#                                 rotatable and revocable. Signs the CE index and the CE legal manifest when served.
+#                                 Invalid/expired/revoked cert → 503 ce_signing_unavailable (nothing is signed).
+# There is deliberately no secret for the Pikara or CE ROOT private keys.

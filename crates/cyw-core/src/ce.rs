@@ -1,8 +1,10 @@
-//! CYW-CE community index: fetched from the CYW API, **verified with the CE root key** (never the Pikara key),
-//! rollback-protected (`sequence` never decreases), cached on disk and re-verified on every load.
+//! CYW-CE community index: fetched from the CYW API and verified through the CE trust chain (never the Pikara
+//! key), rollback-protected (`sequence` and the revocation list's sequence never decrease), cached on disk and
+//! re-verified on every load (an expired or revoked signing key invalidates the cache).
 //!
-//! Trust chain: CE root key → signs the index → the index lists each reviewed author's key → the author key signs
-//! the release assets. Entries that break any rule (malformed id, unknown or unverified author, reserved name,
+//! Trust chain: **offline** CE root key → certifies a short-lived, revocable signing key (`pikara_secure::chain`)
+//! → the signing key signs the index → the index lists each reviewed author's key → the author key signs the
+//! release assets. Entries that break any rule (malformed id, unknown or unverified author, reserved name,
 //! author key equal to the Pikara key, unsafe asset names) are dropped, never "repaired".
 
 use crate::catalog::{AssetRule, Category, Product};
@@ -18,7 +20,12 @@ use std::collections::BTreeMap;
 pub struct Signed {
     /// The exact signed bytes (a JSON document as a string).
     pub index: String,
+    /// Signature by the certified signing key.
     pub signature: String,
+    /// Signing-key certificate, signed by the offline CE root.
+    pub cert: pikara_secure::chain::CertBlob,
+    /// Revocation list, signed by the offline CE root.
+    pub revocations: pikara_secure::chain::RevocationBlob,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +115,12 @@ pub struct CeState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Persisted {
     max_sequence: u64,
+    #[serde(default)]
+    max_revocation_sequence: u64,
+}
+
+pub fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn safe_file_name(s: &str) -> bool {
@@ -124,12 +137,23 @@ fn valid_tag(s: &str) -> bool {
     !s.is_empty() && s.len() <= 100 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
 }
 
-/// Verify a signed index with `root` and apply all entry rules. `min_sequence` = highest sequence seen before.
-pub fn verify(signed: &Signed, root: &str, official_names: &[String], min_sequence: u64) -> Result<(CeIndex, Vec<String>)> {
+/// What a verification established besides the index (persisted for rollback protection).
+#[derive(Debug, Clone)]
+pub struct ChainInfo {
+    pub cert_serial: u64,
+    pub cert_not_after: u64,
+    pub revocation_sequence: u64,
+}
+
+/// Verify a signed index through the CE chain and apply all entry rules.
+/// `min_sequence` / `min_revocation_sequence` = highest ones seen before; `now` = current Unix time.
+pub fn verify(signed: &Signed, root: &str, official_names: &[String], min_sequence: u64, min_revocation_sequence: u64, now: u64) -> Result<(CeIndex, Vec<String>, ChainInfo)> {
     if pikara_secure::keys::same_key(root, pikara_secure::keys::PIKARA_RELEASE_PUBKEY) {
         bail!("CE 根金鑰不可與 Pikara 官方金鑰相同");
     }
-    pikara_secure::keys::verify_bytes(root, &signed.signature, signed.index.as_bytes()).map_err(|e| anyhow!("CE 軟體索引簽章無效：{e}"))?;
+    let (cert, revs) = pikara_secure::chain::verify_chain(root, &signed.cert, &signed.revocations, "ce-index", now, min_revocation_sequence).map_err(|e| anyhow!("CE 簽署鏈無效：{e}"))?;
+    pikara_secure::chain::verify_signed_by(&cert, &signed.signature, signed.index.as_bytes()).map_err(|e| anyhow!("CE 軟體索引簽章無效：{e}"))?;
+    let info = ChainInfo { cert_serial: cert.serial, cert_not_after: cert.not_after, revocation_sequence: revs.sequence };
     let mut idx: CeIndex = serde_json::from_str(&signed.index).context("CE 軟體索引格式錯誤")?;
     if idx.version != 1 {
         bail!("不支援的 CE 索引版本 {}", idx.version);
@@ -189,7 +213,7 @@ pub fn verify(signed: &Signed, root: &str, official_names: &[String], min_sequen
         }
         why.is_none()
     });
-    Ok((idx, dropped))
+    Ok((idx, dropped, info))
 }
 
 impl CeIndex {
@@ -284,8 +308,8 @@ pub fn load_cached(core: &Core) {
             let signed: Option<Signed> = std::fs::read(dir(core).join("index.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
             if let Some(signed) = signed {
                 let p: Persisted = crate::util::load_json(&dir(core).join("state.json"));
-                match verify(&signed, &root, &official_names(core), p.max_sequence) {
-                    Ok((idx, dropped)) => {
+                match verify(&signed, &root, &official_names(core), p.max_sequence, p.max_revocation_sequence, now()) {
+                    Ok((idx, dropped, _)) => {
                         st.index = Some(idx);
                         st.signed = Some(signed);
                         st.dropped = dropped;
@@ -298,15 +322,21 @@ pub fn load_cached(core: &Core) {
     *core.ce.write().unwrap() = st;
 }
 
+/// Highest revocation-list sequence this installation has seen (shared by the CE index and CE legal manifests).
+pub fn min_revocation_sequence(paths: &crate::paths::Paths) -> u64 {
+    let p: Persisted = crate::util::load_json(&paths.data.join("ce").join("state.json"));
+    p.max_revocation_sequence
+}
+
 /// Accept a signed index (from the API, or a test): verify, enforce rollback protection, cache.
 pub fn accept(core: &Core, signed: Signed) -> Result<usize> {
     let root = pikara_secure::keys::ce_root_pubkey().ok_or_else(|| anyhow!("CE 平台根金鑰尚未設定：無法驗證社群軟體索引"))?;
     let state_file = dir(core).join("state.json");
     let p: Persisted = crate::util::load_json(&state_file);
-    let (idx, dropped) = verify(&signed, &root, &official_names(core), p.max_sequence)?;
+    let (idx, dropped, info) = verify(&signed, &root, &official_names(core), p.max_sequence, p.max_revocation_sequence, now())?;
     std::fs::create_dir_all(dir(core))?;
     crate::util::save_json(&dir(core).join("index.json"), &signed)?;
-    crate::util::save_json(&state_file, &Persisted { max_sequence: idx.sequence.max(p.max_sequence) })?;
+    crate::util::save_json(&state_file, &Persisted { max_sequence: idx.sequence.max(p.max_sequence), max_revocation_sequence: info.revocation_sequence.max(p.max_revocation_sequence) })?;
     let n = idx.software.len();
     *core.ce.write().unwrap() = CeState { index: Some(idx), signed: Some(signed), error: None, dropped };
     Ok(n)

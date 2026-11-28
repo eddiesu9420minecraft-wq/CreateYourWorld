@@ -195,21 +195,31 @@ struct RemoteEntry {
     status: String,
 }
 
-/// The only key that may sign a manifest of `scope`.
-fn key_for_scope(scope: &str) -> Result<String> {
-    match scope {
-        "official" => Ok(pikara_secure::keys::PIKARA_RELEASE_PUBKEY.to_string()),
-        "ce" => pikara_secure::keys::ce_root_pubkey().ok_or_else(|| anyhow!("CE 平台根金鑰尚未設定，無法驗證社群條款")),
-        s => bail!("未知的條款範圍：{s}"),
+/// Who may sign a manifest of each scope:
+/// * official → only the Pikara release key (signed **offline** by the Owner; the server just serves the bytes);
+/// * ce → a short-lived CE signing key certified by the offline CE root for `ce-legal`, not revoked.
+pub enum ManifestAuth<'a> {
+    Official,
+    Ce { cert: &'a pikara_secure::chain::CertBlob, revocations: &'a pikara_secure::chain::RevocationBlob },
+}
+
+fn verify_manifest_signature(paths: &Paths, scope: &str, auth: &ManifestAuth, manifest: &str, signature: &str) -> Result<()> {
+    match (scope, auth) {
+        ("official", ManifestAuth::Official) => pikara_secure::keys::verify_bytes(pikara_secure::keys::PIKARA_RELEASE_PUBKEY, signature, manifest.as_bytes()).map_err(|e| anyhow!("官方條款清單簽章無效（必須由 Pikara 金鑰離線簽署）：{e}")),
+        ("ce", ManifestAuth::Ce { cert, revocations }) => {
+            let root = pikara_secure::keys::ce_root_pubkey().ok_or_else(|| anyhow!("CE 平台根金鑰尚未設定，無法驗證社群條款"))?;
+            let (c, _) = pikara_secure::chain::verify_chain(&root, cert, revocations, "ce-legal", crate::ce::now(), crate::ce::min_revocation_sequence(paths)).map_err(|e| anyhow!("CE 簽署鏈無效：{e}"))?;
+            pikara_secure::chain::verify_signed_by(&c, signature, manifest.as_bytes()).map_err(|e| anyhow!("社群條款清單簽章無效：{e}"))
+        }
+        (s, _) => bail!("條款範圍 {s} 與簽章方式不符"),
     }
 }
 
 /// Verify a signed remote manifest and the documents fetched for it; cache the verified ones.
 /// `fetched` = (doc, language, version, text). Anything unsigned, signed by the wrong root or not matching its
 /// hash is rejected — a man-in-the-middle can't replace the terms.
-pub fn accept_remote(paths: &Paths, expected_scope: &str, manifest: &str, signature: &str, fetched: &[(String, String, String, String)]) -> Result<usize> {
-    let key = key_for_scope(expected_scope)?;
-    pikara_secure::keys::verify_bytes(&key, signature, manifest.as_bytes()).map_err(|e| anyhow!("條款清單簽章無效：{e}"))?;
+pub fn accept_remote(paths: &Paths, expected_scope: &str, auth: &ManifestAuth, manifest: &str, signature: &str, fetched: &[(String, String, String, String)]) -> Result<usize> {
+    verify_manifest_signature(paths, expected_scope, auth, manifest, signature)?;
     let m: RemoteManifest = serde_json::from_str(manifest).context("條款清單格式錯誤")?;
     if m.version != 1 || m.scope != expected_scope {
         bail!("條款清單範圍不符（{} ≠ {expected_scope}）", m.scope);
@@ -275,17 +285,25 @@ mod tests {
         let text = "社群守則 v2（草稿）";
         let manifest = serde_json::json!({"version": 1, "scope": "ce", "docs": [{"doc": "community", "version": "0.2.0-draft", "language": "zh-TW", "sha256": sha_hex(text.as_bytes()), "status": "draft"}]}).to_string();
         let root = TestKey::new(CE_ROOT_SEED);
+        let ch = crate::testkeys::chain();
+        let ce = ManifestAuth::Ce { cert: &ch.cert, revocations: &ch.revocations };
         let fetched = vec![("community".to_string(), "zh-TW".to_string(), "0.2.0-draft".to_string(), text.to_string())];
         // tampered text (man-in-the-middle swapped the terms)
         let bad = vec![("community".to_string(), "zh-TW".to_string(), "0.2.0-draft".to_string(), "惡意條款".to_string())];
-        assert!(accept_remote(&p, "ce", &manifest, &root.sign(manifest.as_bytes()), &bad).is_err());
-        // signed by another key (e.g. an author) / unsigned
-        assert!(accept_remote(&p, "ce", &manifest, &TestKey::new(0x66).sign(manifest.as_bytes()), &fetched).is_err());
-        assert!(accept_remote(&p, "ce", &manifest, "", &fetched).is_err());
-        // a CE-signed manifest can't stand in for official terms (official terms need the Pikara key)
-        assert!(accept_remote(&p, "official", &manifest, &root.sign(manifest.as_bytes()), &fetched).is_err());
+        assert!(accept_remote(&p, "ce", &ce, &manifest, &ch.signer.sign(manifest.as_bytes()), &bad).is_err());
+        // signed by another key (an author, or the offline root used directly) / unsigned
+        assert!(accept_remote(&p, "ce", &ce, &manifest, &TestKey::new(0x66).sign(manifest.as_bytes()), &fetched).is_err());
+        assert!(accept_remote(&p, "ce", &ce, &manifest, &root.sign(manifest.as_bytes()), &fetched).is_err());
+        assert!(accept_remote(&p, "ce", &ce, &manifest, "", &fetched).is_err());
+        // a CE-signed manifest can't stand in for official terms (official terms need the Pikara key, signed offline)
+        assert!(accept_remote(&p, "official", &ManifestAuth::Official, &manifest, &ch.signer.sign(manifest.as_bytes()), &fetched).is_err());
+        assert!(accept_remote(&p, "official", &ce, &manifest, &ch.signer.sign(manifest.as_bytes()), &fetched).is_err(), "scope/auth mismatch");
+        // a signing key certified only for the index can't sign legal documents
+        let t = crate::testkeys::now();
+        let idx_only = crate::testkeys::cert(&root, &ch.signer, 8, t - 60, t + 86400, &["ce-index"]);
+        assert!(accept_remote(&p, "ce", &ManifestAuth::Ce { cert: &idx_only, revocations: &ch.revocations }, &manifest, &ch.signer.sign(manifest.as_bytes()), &fetched).is_err());
         // correct
-        assert_eq!(accept_remote(&p, "ce", &manifest, &root.sign(manifest.as_bytes()), &fetched).unwrap(), 1);
+        assert_eq!(accept_remote(&p, "ce", &ce, &manifest, &ch.signer.sign(manifest.as_bytes()), &fetched).unwrap(), 1);
         let all = all_docs(&p);
         assert!(all.iter().any(|d| d.doc == "community" && d.version == "0.2.0-draft" && d.origin == "remote"));
         // a cached file edited on disk is ignored

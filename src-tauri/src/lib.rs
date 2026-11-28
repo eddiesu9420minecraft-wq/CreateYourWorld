@@ -762,7 +762,17 @@ async fn legal_check_updates(core: State<'_, SharedCore>, fb: State<'_, SharedFe
         let (_, t) = c.json(reqwest::Method::GET, &format!("/v1/legal/docs/{doc}/{lang}/{ver}"), &[], None, None).await.map_err(online_err)?;
         fetched.push((doc.to_string(), lang.to_string(), ver.to_string(), t["text"].as_str().unwrap_or_default().to_string()));
     }
-    legal::accept_remote(&core.paths, &scope, &manifest, &signature, &fetched).map_err(online_err)
+    // official: pre-signed offline with the Pikara key; ce: short-lived CE signing key certified by the offline CE root
+    let chain: Option<(pikara_secure::chain::CertBlob, pikara_secure::chain::RevocationBlob)> = if scope == "ce" {
+        Some((serde_json::from_value(v["cert"].clone()).map_err(|_| "缺少 CE 簽署金鑰憑證")?, serde_json::from_value(v["revocations"].clone()).map_err(|_| "缺少 CE 撤銷清單")?))
+    } else {
+        None
+    };
+    let auth = match &chain {
+        Some((cert, revocations)) => legal::ManifestAuth::Ce { cert, revocations },
+        None => legal::ManifestAuth::Official,
+    };
+    legal::accept_remote(&core.paths, &scope, &auth, &manifest, &signature, &fetched).map_err(online_err)
 }
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

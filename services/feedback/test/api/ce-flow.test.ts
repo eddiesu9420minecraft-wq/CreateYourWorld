@@ -94,18 +94,24 @@ describe("CE publishing", () => {
       launch: null,
       signature: "Hello.exe.minisig",
     });
-    // signature verifies with the CE root key (prehashed) — server implementation
-    const pub = parsePublicKey(env.TEST_CE_ROOT_PUBLIC);
+    // the index is signed by the short-term key (prehashed) and carries the root-issued cert + revocations unmodified
+    expect(idx.cert).toEqual(JSON.parse(env.CE_SIGNING_CERT!));
+    expect(idx.revocations).toEqual(JSON.parse(env.CE_REVOCATIONS!));
+    const pub = parsePublicKey(JSON.parse(idx.cert.cert).public_key);
+    expect(pub.keyIdHex).toBe(env.TEST_CE_SIGNING_KEY_ID);
     const v = await verify(idx.signature, pub, { message: new TextEncoder().encode(idx.index) });
     expect(v).toMatchObject({ ok: true });
     expect((v as { trustedComment: string }).trustedComment).toContain(`sequence:${idx.parsed.sequence}`);
-    // …and with the independent Node implementation, which also writes the fixture for the Rust tests
+    expect((v as { trustedComment: string }).trustedComment).toContain("cert:7");
+    // the root key cannot have signed it (it is not in the Worker)
+    expect(await verify(idx.signature, parsePublicKey(env.TEST_CE_ROOT_PUBLIC), { message: new TextEncoder().encode(idx.index) })).toMatchObject({ ok: false, reason: "key_mismatch" });
+    // …full chain root → cert → index in the independent Node verifier, which also writes the fixture for the Rust tests
     const fx = await fetch(`${env.TEST_COLLECTOR_URL}/ce-index`, {
       method: "POST",
-      body: JSON.stringify({ public_key: env.TEST_CE_ROOT_PUBLIC, key_id: env.TEST_CE_ROOT_KEY_ID, index: idx.index, signature: idx.signature }),
+      body: JSON.stringify({ index: idx.index, signature: idx.signature, cert: idx.cert, revocations: idx.revocations }),
     });
-    const fxr = (await fx.json()) as { ok: boolean; path: string };
-    expect(fxr.ok).toBe(true);
+    const fxr = (await fx.json()) as { ok: boolean; path: string; serial: number };
+    expect(fxr).toMatchObject({ ok: true, serial: 7 });
     expect(fxr.path).toMatch(/ce-index\.generated\.json$/);
     // a tampered index fails
     expect(await verify(idx.signature, pub, { message: new TextEncoder().encode(idx.index.replace("Hello", "Hellx")) })).toMatchObject({ ok: false });

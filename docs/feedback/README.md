@@ -127,14 +127,15 @@ $env:PIKARA_CYW_FEEDBACK_API = "http://127.0.0.1:8787"
 | 8 | GitHub 同步用 Token（建議 fine-grained，只開 Issues 讀寫）→ `GITHUB_TOKEN` | 官方反饋板的 Issues 雙向同步 | 免費 |
 | 9 | 各官方 repo 的 Webhook＋`GITHUB_WEBHOOK_SECRET`（**屬於 repo 設定變更**） | Issue 留言、關閉、release 回寫 | 免費 |
 | 10 | `IP_HASH_SECRET`、`TOTP_ENCRYPTION_KEY`（隨機產生） | IP 雜湊（每日輪替、不保存原始 IP）、TOTP 密鑰加密 | — |
-| 11 | **CE 平台根金鑰**（minisign）：私鑰 → `CE_ROOT_SIGNING_KEY`，公鑰 → `pikara_secure::keys::CE_ROOT_PUBKEY` | 簽署 CE 軟體索引與社群條款；未設定前無法安裝任何 CE 軟體 | — |
+| 11 | **CE 金鑰（依 `docs/security/KEYS.md` 離線產生）**：CE 根 → 只放離線環境，公鑰寫入 `pikara_secure::keys::CE_ROOT_PUBKEY`；短期簽署金鑰 → `CE_SIGNING_KEY`（Secret）；憑證／撤銷清單 → `CE_SIGNING_CERT`／`CE_REVOCATIONS` | 簽署 CE 索引與社群條款；根金鑰設定之前，任何 CE 軟體都無法安裝 | — |
 | 12 | `OFFICIAL_MAINTAINER_USER_IDS`（你的帳號 user_id） | 官方維護者初始名單 | — |
 | 13 | 部署後以 `CYW_FEEDBACK_API=https://<網域>` 建置 CYW | 讓 App 連到正式服務 | — |
 
-需要你決定的設計選擇：
-- **官方條款簽章**：App 以 **Pikara 發布金鑰** 驗證官方條款清單。建議由 Owner 離線簽署清單後，只把「清單＋簽章」放上伺服器，**不要**把 Pikara 私鑰放進 Worker：`OFFICIAL_LEGAL_SIGNING_KEY` 應保持空白。這需要再加一個小變更，讓伺服器提供預先簽好的清單。目前在本機，官方條款的遠端更新會正確地被拒絕。
-- **CE 根金鑰放在線上**：Worker 會即時產生 CE 索引，因此需要持有根私鑰。如果 Worker 被入侵，攻擊者就能偽造 CE 索引。另一種做法是由審核者離線簽署索引，安全性較高，但流程較慢。
-- **條款全文的遠端更新**：伺服器目前只提供已簽章的清單，沒有提供條款全文的端點（App 會呼叫 `/v1/legal/docs/:doc/:lang/:version`）。在補上這個端點之前，條款只能隨 App 版本更新。
-- 所有法律文件都是**草稿**：營運主體、聯絡方式、保存期限、管轄法院都必須由 Owner 填寫，並建議經律師審閱。
+金鑰設計（已實作，詳見 `docs/security/KEYS.md`）：
+- **Pikara 官方根只放離線環境**：CI 只建置未簽章的安裝包；簽章由你在離線環境用 `tools/release/sign-offline.mjs` 完成。官方條款清單也離線簽署（`tools/keys/cyw-keys.mjs`），伺服器只原樣提供 `LEGAL_MANIFEST_OFFICIAL_SIGNED`，不持有任何根私鑰。
+- **CE**：根金鑰只放離線環境，只用來簽發最長 90 天、可撤銷的短期簽署金鑰憑證；Worker 只持有短期簽署金鑰。這把金鑰外洩時，撤銷它（撤銷清單序號遞增）並換發新金鑰即可，根金鑰不受影響。
+- **條款全文 API**：`GET /v1/legal/docs/:doc/:lang/:version`。伺服器與 App 都會核對 SHA-256 與已簽章的清單是否一致。
+- **請你操作**：從 GitHub Actions secrets 刪除 `TAURI_SIGNING_PRIVATE_KEY`／`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；也可以為 `release` environment 設定「需要審核者」（這屬於 repo 設定變更）。
+- 所有法律文件都還是**草稿**：營運主體、聯絡方式、保存期限與管轄法院都須由 Owner 填寫，建議經律師審閱。
 
 備份：見 `docs/privacy/BACKUP_AND_ENVIRONMENTS.md`（`wrangler d1 export` → `age` 加密 → 私人空間）。正式環境的資料**不得**放上 GitHub。

@@ -6,7 +6,7 @@ import { boardConfig, getSoftware, isCeBoard, type SoftwareRow } from "../boards
 import { currentIndex, regenerateIndex } from "../ce-index";
 import { hmacHex, ipSecret, utcDay } from "../iphash";
 import { ApiError, json, readJson } from "../http";
-import { isScope, signedManifest } from "../legal";
+import { isScope, legalText, servedManifest } from "../legal";
 import { hit, now } from "../ratelimit";
 import type { Ctx } from "../router";
 import { optionalString } from "../validate";
@@ -285,5 +285,10 @@ export async function boardRecipient(c: Ctx) {
 export async function legalManifest(c: Ctx) {
   const scope = c.url.searchParams.get("scope") ?? "official";
   if (!isScope(scope)) throw new ApiError(400, "invalid_body", "scope must be official or ce");
-  return json(await signedManifest(c.env, scope));
+  return json(await servedManifest(c.env, scope));
+}
+
+/** GET /v1/legal/docs/:doc/:lang/:version */
+export async function legalDoc(c: Ctx) {
+  return json(await legalText(c.env, c.params.doc, c.params.lang, c.params.version));
 }

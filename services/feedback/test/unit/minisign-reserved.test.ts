@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
-import { loadSigningKey, parsePublicKey, parseSecretKey, parseSignature, publicOf, sign, verify } from "../../src/minisign";
+import { parsePublicKey, parseSecretKey, parseSignature, publicOf, sign, verify } from "../../src/minisign";
 import { isReservedName, namespaceProblem } from "../../src/reserved";
 import { makeAuthorKey, signLegacy } from "../phase2-helpers";
 
@@ -32,28 +32,27 @@ describe("minisign", () => {
     expect(await verify("garbage", pub, { message: msg })).toEqual({ ok: false, reason: "malformed" });
   });
 
-  it("parses the throwaway unencrypted secret keys from the test tool (checksum checked)", () => {
-    const sk = loadSigningKey(env.CE_ROOT_SIGNING_KEY)!;
-    expect(publicOf(sk).line).toBe(parsePublicKey(env.TEST_CE_ROOT_PUBLIC).line);
-    expect(publicOf(sk).keyIdHex).toBe(env.TEST_CE_ROOT_KEY_ID);
-    expect(loadSigningKey("")).toBeNull();
-    const line = env.CE_ROOT_SIGNING_KEY!.split("\n")[1];
+  it("parses the throwaway unencrypted short-term CE key from the test tool (checksum checked)", () => {
+    const sk = parseSecretKey(env.CE_SIGNING_KEY!);
+    expect(publicOf(sk).line).toBe(parsePublicKey(env.TEST_CE_SIGNING_PUBLIC).line);
+    expect(publicOf(sk).keyIdHex).toBe(env.TEST_CE_SIGNING_KEY_ID);
+    const line = env.CE_SIGNING_KEY!.split("\n")[1];
     const corrupted = line.slice(0, 100) + (line[100] === "A" ? "B" : "A") + line.slice(101);
     expect(() => parseSecretKey(corrupted)).toThrow();
   });
 
   it("a server signature verifies with the independent Node implementation", async () => {
-    const sk = loadSigningKey(env.CE_ROOT_SIGNING_KEY)!;
+    const sk = parseSecretKey(env.CE_SIGNING_KEY!);
     const message = JSON.stringify({ hello: "世界", n: 1 });
     const signature = await sign(enc.encode(message), sk, "file:x.json");
     const r = await fetch(`${env.TEST_COLLECTOR_URL}/verify`, {
       method: "POST",
-      body: JSON.stringify({ message, signature, public_key: env.TEST_CE_ROOT_PUBLIC }),
+      body: JSON.stringify({ message, signature, public_key: env.TEST_CE_SIGNING_PUBLIC }),
     });
     expect(await r.json()).toEqual({ ok: true, trustedComment: "file:x.json" });
     const bad = await fetch(`${env.TEST_COLLECTOR_URL}/verify`, {
       method: "POST",
-      body: JSON.stringify({ message: message + " ", signature, public_key: env.TEST_CE_ROOT_PUBLIC }),
+      body: JSON.stringify({ message: message + " ", signature, public_key: env.TEST_CE_SIGNING_PUBLIC }),
     });
     expect(((await bad.json()) as { ok: boolean }).ok).toBe(false);
   });

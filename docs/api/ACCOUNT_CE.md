@@ -79,10 +79,30 @@ Every admin action is written to `audit_log` (hash chain: `hash = SHA-256(prev_h
 
 ## 4. Legal documents and consent
 
-`GET /v1/legal/manifest` → `{manifest, signature}`: `manifest` is a JSON string
-`{version:1, scope:"official"|"ce", docs:[{doc, version, language, sha256, status:"draft"|"effective", effective_at|null}]}`
-signed with minisign (official → Pikara key, ce → CE root key). Docs: `terms`, `privacy`, `community` (CE), `developer`,
-`publishing`. `status:"effective"` is only ever set by the Owner (never by code or AI).
+**Root private keys never leave the Owner's offline machine** (no cloud service, no Worker secret, no CI). Rule set by the
+user: 「Pikara 官方根私鑰必須離線保存，不得上傳至任何雲端服務。CE 採用獨立離線根金鑰，以及可輪替、可撤銷的短期簽署金鑰。」
+
+`GET /v1/legal/manifest?scope=official|ce` (default `official`). `manifest` is a JSON string
+`{version:1, scope:"official"|"ce", docs:[{doc, version, language, sha256, status:"draft"|"effective", effective_at|null}]}`.
+* **official** → `{manifest, signature}`: pre-signed **offline** with the Pikara key by the Owner and configured as
+  `LEGAL_MANIFEST_OFFICIAL_SIGNED = {"manifest":"<exact string>","signature":"<minisign>"}`; served byte-for-byte. The Worker
+  checks that it parses (version 1, scope official, valid entries, prehashed minisign signature) and, when the optional
+  `OFFICIAL_LEGAL_PUBLIC_KEY` is set, that the signature verifies; otherwise `503 legal_unavailable`. Empty var →
+  503 in production; in development an unsigned manifest of the bundled draft texts (`signature: null`).
+* **ce** → `{manifest, signature, cert, revocations}`: entries from `LEGAL_MANIFEST_CE`, signed online by the short-term CE
+  signing key (purpose `ce-legal`, §5 "CE signing keys").
+
+Docs: `terms`, `privacy`, `community` (CE), `developer`, `publishing`, `notices`, `security`.
+`status:"effective"` is only ever set by the Owner (never by code or AI).
+
+**Document texts**: `GET /v1/legal/docs/:doc/:lang/:version` → `{doc, language, version, sha256, scope, status, text}`.
+Texts are the files of the repo's `legal/` folder, bundled at build time (`scripts/gen-legal-texts.mjs` reads
+`legal/manifest.json`, checks every file's SHA-256 and writes `src/legal-texts.generated.ts`; run from `predev`, `pretest`,
+`typecheck`). Before serving, the Worker checks that SHA-256(text) equals the entry for `(doc, language, version)` in the
+manifest it currently serves for that document's scope (official → the signed official manifest, ce → `LEGAL_MANIFEST_CE`).
+Unknown doc/language/version, a version missing from the served manifest, or a hash mismatch → `404` (never a different
+text). Params are strict: `doc` `[a-z][a-z0-9_-]{0,31}`, `lang` like `zh-TW`/`en`, `version` `[0-9A-Za-z][0-9A-Za-z.+-]{0,63}`
+without `..` → else `400`. Manifest unavailable → `503`. The client verifies the manifest signature, then the text's SHA-256.
 `POST /v1/account/consents {doc, version, sha256, scope, language}` → stored with time; `GET /v1/account/consents`.
 Server refuses consents whose `(doc, version, sha256)` is not in its manifest.
 Acceptance never comes from `--yes` or an agent: the GUI requires an unticked → ticked checkbox per document; the CLI only
@@ -95,7 +115,9 @@ the developer's immutable handle (`[a-z0-9-]{3,32}`, chosen once). Reserved (cas
 non-alphanumerics): every official product id/name, `pikara`, `cyw`, `cyws`, `createyourworld*`, `official`, `runx*`.
 
 ### CE index (what the client installs from)
-`GET /v1/ce/index` → `{index, signature}`; `index` is a JSON string signed (minisign, prehashed) with the **CE root key**:
+`GET /v1/ce/index` → `{index, signature, cert:{cert, signature}, revocations:{list, signature}}`; `index` is a JSON string
+signed (minisign, prehashed) with the **short-term CE signing key**, which is certified by the offline **CE root key**
+(see "CE signing keys" below):
 ```json
 {"version":1,"sequence":42,"generated_at":1764300000,
  "authors":{"<namespace>":{"user_id":"…","nickname":"…","key_id":"<16 hex>","public_key":"RW…","verified":true}},
@@ -107,6 +129,37 @@ non-alphanumerics): every official product id/name, `pikara`, `cyw`, `cyws`, `cr
                 "signature":"Hello.exe.minisig"}]}]}]}
 ```
 `sequence` only grows (client rejects a lower one: rollback protection). Only approved software/versions are included.
+
+### CE signing keys (root offline, short-term key online)
+* **CE root key**: independent of the Pikara key, generated and kept **offline** by the Owner; its public key is pinned in
+  the client. It only signs certificates and revocation lists, offline.
+* **Short-term signing key**: secret `CE_SIGNING_KEY` (unencrypted minisign secret key) in the Worker; rotatable and
+  revocable. Certified by `CE_SIGNING_CERT = {"cert":"<json string>","signature":"<minisign by CE root>"}`, cert JSON:
+  `{"version":1,"type":"cyw-ce-signing-key","serial":<u64>,"key_id":"<16 hex upper, minisign key id>","public_key":"<RW… line>",
+  "not_before":<unix>,"not_after":<unix>,"purposes":["ce-index","ce-legal"]}`.
+* **Revocations**: `CE_REVOCATIONS = {"list":"<json string>","signature":"<minisign by CE root>"}`, list JSON:
+  `{"version":1,"type":"cyw-ce-revocations","sequence":<u64>,"issued_at":<unix>,"revoked":[{"serial":<u64>,"key_id":"…","reason":"…"}]}`.
+* The Worker has no root key, so it never verifies against the root and never modifies these strings; it passes them
+  through with every signed response. It **fails closed** (`503 ce_signing_unavailable`, nothing signed) when the cert's
+  public key / key_id doesn't match `CE_SIGNING_KEY`, now is outside `not_before..not_after`, the purpose is missing, the
+  cert's serial or key_id is in the revocation list, or any of the three values is missing/malformed. Only in
+  `ENVIRONMENT=development` with all three empty does it serve unsigned content (`signature/cert/revocations: null`).
+* The trusted comment of signed content includes `cert:<serial>`.
+* **Client** (verifies): root signature of `cert` and of `revocations`; cert type/version, validity window, purpose,
+  serial/key_id not revoked (clients should also keep the highest revocation `sequence` seen); then the content signature
+  with `cert.public_key` (prehashed only).
+
+### Key ceremony (Owner, offline; tools in `tools/keys/`)
+1. **Root keygen**: on an offline machine, generate the Pikara root key and the independent CE root key
+   (`minisign -G`); keep the secret keys offline (encrypted, backed up); publish the public keys and pin them in the client.
+2. **Issue a short-term CE key**: generate a new minisign key (`-W`, unencrypted, it goes into the Worker), write the cert JSON
+   (new `serial`, the key's `key_id` and `public_key`, a short `not_before..not_after` window, purposes), sign it with the CE
+   root, and set `CE_SIGNING_KEY` (secret) + `CE_SIGNING_CERT` (var). Rotate before `not_after`.
+3. **Revoke**: add `{serial, key_id, reason}` to the list, increase `sequence`, update `issued_at`, sign with the CE root and
+   set `CE_REVOCATIONS`. A revoked or compromised short-term key stops all CE signing until a new cert is installed.
+4. **Pre-sign the official legal manifest**: build `{version:1, scope:"official", docs:[…]}` from `legal/manifest.json`, sign
+   the exact string with the Pikara key offline, set `LEGAL_MANIFEST_OFFICIAL_SIGNED` (and optionally
+   `OFFICIAL_LEGAL_PUBLIC_KEY`). Any change to documents means re-signing offline.
 Assets are downloaded from `https://github.com/<repo>/releases/download/<tag>/<name>`; the client verifies SHA-256, the GitHub
 digest when present, and **requires** a minisign signature by the author key listed in the signed index.
 
@@ -219,11 +272,16 @@ Index assets also carry `size` (bytes, from the verified download).
 * **Human check**: `GET /v1/human/:id/page` is the backend-hosted Turnstile page (the only HTML response; strict CSP with a
   nonce, only challenges.cloudflare.com allowed). `POST /v1/human/:id/complete` takes `{token}` JSON or the widget's form
   field `cf-turnstile-response`; failure → `400 {passed:false}`.
-* **Legal**: `GET /v1/legal/manifest?scope=official|ce` (default official). Config entries: `{doc, version, language?, sha256,
-  status, effective_at?}`. Signing keys are **unencrypted** minisign secret keys (`minisign -G -W` format); encrypted keys are
-  not supported. With `ENVIRONMENT=development` and no config, a built-in draft manifest is served (`version: "dev"`,
-  `sha256 = SHA-256("dev:<doc>")`). Consents are validated against the manifest of their `scope`; developer apply uses the
-  `ce` manifest. Unknown `(doc, version, sha256)` → `400 unknown_document`.
+* **Legal** (see §4): official = pre-signed `LEGAL_MANIFEST_OFFICIAL_SIGNED` (replaces the old `LEGAL_MANIFEST_OFFICIAL`
+  entry list); ce = `LEGAL_MANIFEST_CE` entries `{doc, version, language?, sha256, status, effective_at?}` signed online with
+  the short-term key. `CE_SIGNING_KEY` is an **unencrypted** minisign secret key (`minisign -G -W`); encrypted keys are not
+  supported. With `ENVIRONMENT=development` and nothing configured, the bundled draft texts of `legal/` are served as an
+  unsigned manifest (real draft versions and hashes; the former `version: "dev"` fallback is gone). Consents are validated
+  against the manifest of their `scope` (official → the signed official manifest); developer apply uses the `ce` manifest.
+  Unknown `(doc, version, sha256)` → `400 unknown_document`; manifest unavailable → `503 legal_unavailable`.
+* **Removed** (phase 3): `CE_ROOT_SIGNING_KEY` and `OFFICIAL_LEGAL_SIGNING_KEY`. The Worker holds no root private key.
+* **Added beyond the brief**: optional `OFFICIAL_LEGAL_PUBLIC_KEY` (a public key, no secret) so the Worker can refuse an
+  official manifest whose signature doesn't verify, instead of only checking its shape.
 * **Boards**: a CE board id *is* the software id (`ce:<namespace>/<Name>`), sent as one percent-encoded path segment.
   `GET /v1/feedback?board=` filters, plus `visibility=`. Official staff have no rights on CE boards; CE board staff =
   members (all roles triage; owners/maintainers and `ce_admin` also read security reports). CE feedback categories are the

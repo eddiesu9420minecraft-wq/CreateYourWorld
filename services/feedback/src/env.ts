@@ -13,9 +13,16 @@ export interface Env {
   PRODUCTS: string;
   TURNSTILE_SITE_KEY?: string;
   MAIL_FROM?: string;
-  /** JSON array of {doc, version, language?, sha256, status, effective_at?} */
-  LEGAL_MANIFEST_OFFICIAL?: string;
+  /** {"manifest":"<exact string>","signature":"<minisign by the Pikara key>"} — pre-signed OFFLINE by the Owner */
+  LEGAL_MANIFEST_OFFICIAL_SIGNED?: string;
+  /** optional Pikara public key (minisign); when set, a manifest whose signature doesn't verify is refused */
+  OFFICIAL_LEGAL_PUBLIC_KEY?: string;
+  /** JSON array of CE entries {doc, version, language?, sha256, status, effective_at?} (signed online, short-term key) */
   LEGAL_MANIFEST_CE?: string;
+  /** {"cert":"<json>","signature":"<minisign by the CE ROOT>"} — issued OFFLINE by the Owner */
+  CE_SIGNING_CERT?: string;
+  /** {"list":"<json>","signature":"<minisign by the CE ROOT>"} — issued OFFLINE by the Owner */
+  CE_REVOCATIONS?: string;
   // ---- secrets (documented only) ----
   GITHUB_TOKEN?: string;
   GITHUB_WEBHOOK_SECRET?: string;
@@ -23,10 +30,11 @@ export interface Env {
   TURNSTILE_SECRET_KEY?: string;
   IP_HASH_SECRET?: string;
   TOTP_ENCRYPTION_KEY?: string;
-  /** minisign secret key (unencrypted); empty → the official legal manifest is served unsigned */
-  OFFICIAL_LEGAL_SIGNING_KEY?: string;
-  /** minisign secret key (unencrypted) of the CE root; signs the CE index and the CE legal manifest */
-  CE_ROOT_SIGNING_KEY?: string;
+  /**
+   * Short-term CE signing key (unencrypted minisign secret key), certified by CE_SIGNING_CERT. Rotatable and revocable.
+   * No root private key (Pikara or CE root) is ever given to the Worker.
+   */
+  CE_SIGNING_KEY?: string;
 }
 
 export interface Product {

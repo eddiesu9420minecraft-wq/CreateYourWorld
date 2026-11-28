@@ -1,21 +1,68 @@
-// Runs in Node before the workerd tests:
-// 1. generates THROWAWAY minisign keys (CE root, official legal) — nothing secret is ever committed;
-// 2. starts a localhost collector so a workerd test can hand over the server-signed CE index, which is verified
-//    here with an independent Node implementation (node:crypto) and written to test/fixtures/ce-index.generated.json
-//    for the Rust `minisign-verify` tests.
-import { mkdirSync, writeFileSync } from "node:fs";
+// Runs in Node before the workerd tests. Plays the Owner's OFFLINE part with THROWAWAY keys (nothing is committed):
+// 1. a CE root key — its secret stays here in Node, never reaches the Worker;
+// 2. a short-term CE signing key (→ CE_SIGNING_KEY), a cert signed by the root, a revocation list, and broken variants;
+// 3. a "Pikara" key that pre-signs the official legal manifest (→ LEGAL_MANIFEST_OFFICIAL_SIGNED), plus a variant
+//    whose hash for one document is wrong;
+// 4. a localhost collector: a workerd test hands over the CE index; it is verified here through the full chain
+//    root → cert → index with an independent Node implementation and written to test/fixtures/ce-index.generated.json.
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 // @ts-expect-error plain .mjs tool without types
-import { keygen, verify } from "./tools/minisign.mjs";
+import { issueCert, issueRevocations, keygen, sign, verify, verifyChain } from "./tools/minisign.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const FIXTURE_PATH = resolve(here, "fixtures", "ce-index.generated.json");
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+
+interface Entry {
+  doc: string;
+  version: string;
+  language: string;
+  sha256: string;
+  status: string;
+  effective_at: number | null;
+}
+
+/** Real draft entries from /legal (so the docs API can serve the bundled texts) + fictional test entries. */
+function entries(scope: "official" | "ce"): Entry[] {
+  const legal = JSON.parse(readFileSync(resolve(here, "..", "..", "..", "legal", "manifest.json"), "utf8")) as {
+    docs: { doc: string; version: string; language: string; sha256: string; status: string; scope: string }[];
+  };
+  const real = legal.docs
+    .filter((d) => d.scope === scope)
+    .map((d) => ({ doc: d.doc, version: d.version, language: d.language, sha256: d.sha256, status: d.status, effective_at: null }));
+  const fictional = (scope === "official" ? ["terms", "privacy"] : ["terms", "privacy", "community", "developer", "publishing"]).map((doc) => ({
+    doc,
+    version: "2026-11-28",
+    language: "zh-TW",
+    sha256: sha(`test:${doc}`),
+    status: "draft",
+    effective_at: null,
+  }));
+  return [...real, ...fictional];
+}
+
+function preSignOfficial(pikaraSecret: string, docs: Entry[]) {
+  const manifest = JSON.stringify({ version: 1, scope: "official", docs });
+  return JSON.stringify({ manifest, signature: sign(Buffer.from(manifest, "utf8"), pikaraSecret, "file:legal-manifest-official.json\tscope:official") });
+}
 
 export default async function setup({ provide }: { provide: (key: string, value: unknown) => void }) {
-  const ce = keygen();
-  const official = keygen();
+  const t = Math.floor(Date.now() / 1000);
+  const root = keygen(); // CE root — secret never leaves this process
+  const signing = keygen(); // short-term CE signing key
+  const other = keygen(); // some other key (wrong-key cert)
+  const pikara = keygen(); // official legal key
+  const purposes = ["ce-index", "ce-legal"];
+  const certOk = issueCert(root.secretKey, signing.secretKey, { serial: 7, notBefore: t - 3600, notAfter: t + 30 * 86400, purposes });
+  const revocationsOk = issueRevocations(root.secretKey, { sequence: 2, revoked: [{ serial: 3, key_id: "0000000000000003", reason: "rotated" }] });
+
+  const officialDocs = entries("official");
+  const badHash = officialDocs.map((d) => (d.doc === "terms" && d.language === "zh-TW" && d.version === "0.1.0-draft" ? { ...d, sha256: "0".repeat(64) } : d));
+
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -23,23 +70,32 @@ export default async function setup({ provide }: { provide: (key: string, value:
       try {
         const j = JSON.parse(body);
         if (req.url === "/verify") {
-          const r = verify(Buffer.from(j.message, "utf8"), j.signature, j.public_key);
-          res.end(JSON.stringify(r));
+          res.end(JSON.stringify(verify(Buffer.from(j.message, "utf8"), j.signature, j.public_key)));
           return;
         }
-        if (req.url === "/ce-index") {
-          const r = verify(Buffer.from(j.index, "utf8"), j.signature, j.public_key);
-          if (r.ok) {
+        if (req.url === "/verify-chain" || req.url === "/ce-index") {
+          const r = verifyChain({
+            rootPublicKey: root.publicKey,
+            cert: j.cert,
+            revocations: j.revocations,
+            content: j.content ?? j.index,
+            signature: j.signature,
+            purpose: j.purpose ?? "ce-index",
+          });
+          if (r.ok && req.url === "/ce-index") {
             mkdirSync(dirname(FIXTURE_PATH), { recursive: true });
             writeFileSync(
               FIXTURE_PATH,
               JSON.stringify(
                 {
-                  note: "Generated by `npm test` with a THROWAWAY CE root key. Not a real key; regenerated on every run.",
-                  public_key: j.public_key,
-                  key_id: j.key_id,
+                  note: "Generated by `npm test` with THROWAWAY keys (CE root + short-term signing key). Not real keys; regenerated on every run.",
+                  root_public_key: root.publicKey,
+                  root_key_id: root.keyIdHex,
                   index: j.index,
                   signature: j.signature,
+                  cert: j.cert,
+                  revocations: j.revocations,
+                  generated_at: Math.floor(Date.now() / 1000),
                   generated_by: "services/feedback/test/api/ce-flow.test.ts",
                 },
                 null,
@@ -47,7 +103,7 @@ export default async function setup({ provide }: { provide: (key: string, value:
               ) + "\n",
             );
           }
-          res.end(JSON.stringify({ ...r, path: r.ok ? FIXTURE_PATH : null }));
+          res.end(JSON.stringify({ ...r, path: r.ok && req.url === "/ce-index" ? FIXTURE_PATH : null }));
           return;
         }
         res.statusCode = 404;
@@ -60,12 +116,28 @@ export default async function setup({ provide }: { provide: (key: string, value:
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.address() as { port: number }).port;
+
   provide("testKeys", {
-    ceSecret: ce.secretKey,
-    cePublic: ce.publicKey,
-    ceKeyId: ce.keyIdHex,
-    officialSecret: official.secretKey,
-    officialPublic: official.publicKey,
+    // what the Worker gets (no root private key)
+    ceSigningKey: signing.secretKey,
+    ceSigningCert: JSON.stringify(certOk),
+    ceRevocations: JSON.stringify(revocationsOk),
+    officialSigned: preSignOfficial(pikara.secretKey, officialDocs),
+    ceManifest: JSON.stringify(entries("ce")),
+    // test-only material
+    ceRootPublic: root.publicKey,
+    ceSigningPublic: signing.publicKey,
+    ceSigningKeyId: signing.keyIdHex,
+    pikaraPublic: pikara.publicKey,
+    otherPikaraPublic: keygen().publicKey,
+    officialSignedBadHash: preSignOfficial(pikara.secretKey, badHash),
+    certExpired: JSON.stringify(issueCert(root.secretKey, signing.secretKey, { serial: 8, notBefore: t - 7200, notAfter: t - 60, purposes })),
+    certFuture: JSON.stringify(issueCert(root.secretKey, signing.secretKey, { serial: 9, notBefore: t + 3600, notAfter: t + 7200, purposes })),
+    certWrongKey: JSON.stringify(issueCert(root.secretKey, other.secretKey, { serial: 10, notBefore: t - 60, notAfter: t + 86400, purposes })),
+    certIndexOnly: JSON.stringify(issueCert(root.secretKey, signing.secretKey, { serial: 11, notBefore: t - 60, notAfter: t + 86400, purposes: ["ce-index"] })),
+    certLegalOnly: JSON.stringify(issueCert(root.secretKey, signing.secretKey, { serial: 12, notBefore: t - 60, notAfter: t + 86400, purposes: ["ce-legal"] })),
+    revocationsRevokingSerial: JSON.stringify(issueRevocations(root.secretKey, { sequence: 3, revoked: [{ serial: 7, key_id: "FFFFFFFFFFFFFFFF", reason: "compromised" }] })),
+    revocationsRevokingKeyId: JSON.stringify(issueRevocations(root.secretKey, { sequence: 4, revoked: [{ serial: 999, key_id: signing.keyIdHex, reason: "compromised" }] })),
     collectorUrl: `http://127.0.0.1:${port}`,
   });
   return () => new Promise<void>((r) => server.close(() => r()));

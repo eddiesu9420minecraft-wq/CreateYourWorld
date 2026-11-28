@@ -1,8 +1,8 @@
 // The signed CE index (ACCOUNT_CE.md §5). `sequence` only grows (rollback protection on the client).
-// Signed with CE_ROOT_SIGNING_KEY (minisign, prehashed "ED"); an empty key yields `signature: null`.
+// Signed when served with the short-term CE key (ce-signing.ts); no root key is ever in the Worker.
 import type { Env } from "./env";
 import { badgesOf } from "./auth";
-import { loadSigningKey, sign } from "./minisign";
+import { ceSign, type CeSignedResponse } from "./ce-signing";
 import { now } from "./ratelimit";
 
 interface Row {
@@ -86,26 +86,25 @@ export async function regenerateIndex(env: Env): Promise<{ sequence: number }> {
   const sequence = (cur?.sequence ?? 0) + 1;
   const t = Math.max(now(), 1);
   const index = JSON.stringify(await buildIndexObject(env, sequence, t));
-  const key = loadSigningKey(env.CE_ROOT_SIGNING_KEY);
-  const signature = key
-    ? await sign(new TextEncoder().encode(index), key, `timestamp:${t}\tfile:ce-index.json\tsequence:${sequence}`, "cyw ce index")
-    : null;
+  // the index is stored unsigned; it is signed when served, after the short-term key/cert/revocations are checked
   await env.DB.prepare(
-    `INSERT INTO ce_index_state (id, sequence, generated_at, index_json, signature) VALUES (1, ?1, ?2, ?3, ?4)
+    `INSERT INTO ce_index_state (id, sequence, generated_at, index_json, signature) VALUES (1, ?1, ?2, ?3, NULL)
      ON CONFLICT(id) DO UPDATE SET sequence = excluded.sequence, generated_at = excluded.generated_at,
-       index_json = excluded.index_json, signature = excluded.signature
+       index_json = excluded.index_json, signature = NULL
      WHERE excluded.sequence > ce_index_state.sequence`,
   )
-    .bind(sequence, t, index, signature)
+    .bind(sequence, t, index)
     .run();
   return { sequence };
 }
 
-export async function currentIndex(env: Env): Promise<{ index: string; signature: string | null }> {
-  let row = await env.DB.prepare("SELECT index_json, signature FROM ce_index_state WHERE id = 1").first<{ index_json: string; signature: string | null }>();
+/** GET /v1/ce/index → {index, signature, cert, revocations}; 503 ce_signing_unavailable when signing must not happen. */
+export async function currentIndex(env: Env): Promise<{ index: string } & CeSignedResponse> {
+  let row = await env.DB.prepare("SELECT sequence, index_json FROM ce_index_state WHERE id = 1").first<{ sequence: number; index_json: string }>();
   if (!row) {
     await regenerateIndex(env);
-    row = await env.DB.prepare("SELECT index_json, signature FROM ce_index_state WHERE id = 1").first<{ index_json: string; signature: string | null }>();
+    row = await env.DB.prepare("SELECT sequence, index_json FROM ce_index_state WHERE id = 1").first<{ sequence: number; index_json: string }>();
   }
-  return { index: row!.index_json, signature: row!.signature };
+  const signed = await ceSign(env, "ce-index", row!.index_json, `timestamp:${now()}\tfile:ce-index.json\tsequence:${row!.sequence}`);
+  return { index: row!.index_json, ...signed };
 }

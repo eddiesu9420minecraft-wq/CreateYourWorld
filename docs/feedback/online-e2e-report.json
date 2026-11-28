@@ -71,7 +71,9 @@
   {
    "name": "verification mail delivered (dev mailbox)",
    "pass": true,
-   "detail": "<test mail body removed: contained a one-time verification code>"
+   "detail": {
+    "mailLength": 210
+   }
   },
   {
    "name": "email verified",
@@ -100,16 +102,16 @@
       "avatar_url": null,
       "badges": [],
       "bio": null,
-      "created_at": 1795879024,
+      "created_at": 1795880933,
       "developer": null,
-      "email": "e2e-1795879023964@example.test",
+      "email": "e2e-1795880933175@example.test",
       "email_verified": true,
       "github": null,
       "homepage": null,
       "nickname": "E2E 使用者",
       "roles": [],
       "twofa": false,
-      "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+      "user_id": "01M8HDGNW354TQ577AP8C5NDAR"
      }
     }
    }
@@ -125,7 +127,7 @@
      "language": "zh-TW",
      "scope": "official",
      "status": "draft",
-     "accepted_at": 1795879024,
+     "accepted_at": 1795880933,
      "method": "gui-checkbox"
     },
     {
@@ -135,7 +137,7 @@
      "language": "zh-TW",
      "scope": "official",
      "status": "draft",
-     "accepted_at": 1795879024,
+     "accepted_at": 1795880933,
      "method": "gui-checkbox"
     }
    ]
@@ -147,23 +149,23 @@
     "avatar_url": null,
     "badges": [],
     "bio": null,
-    "created_at": 1795879024,
+    "created_at": 1795880933,
     "developer": null,
-    "email": "e2e-1795879023964@example.test",
+    "email": "e2e-1795880933175@example.test",
     "email_verified": true,
     "github": null,
     "homepage": null,
     "nickname": "E2E 使用者",
     "roles": [],
     "twofa": false,
-    "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+    "user_id": "01M8HDGNW354TQ577AP8C5NDAR"
    }
   },
   {
    "name": "public profile never contains email",
    "pass": true,
    "detail": {
-    "user_id": "01M8HBPDF4WT8DANRWX32MZGMA",
+    "user_id": "01M8HDGNW354TQ577AP8C5NDAR",
     "nickname": "E2E 使用者",
     "avatar_url": null,
     "bio": null,
@@ -180,7 +182,7 @@
   {
    "name": "preview shown with recipient",
    "pass": true,
-   "detail": "Create Your World.\nFree Forever.\n首頁\n所有應用程式\n已安裝應用程式\n更新管理\n下載管理\n共用運行環境\n反饋中心\n帳號\n法律與隱私\n設定\n— by pikara™\n官方\n社群 CE\nE2E 使用者\nWindows · x64\n反饋中心\n\n回報問題、提出建議，並追蹤處理進度。上傳前一定會先讓你預覽並確認內容與收件者。\n\nE2E 使用者\n新增反饋\n已連線到本機開發用線上服務：http://127.0.0.1:8787\n全部反饋\n我的反饋\n通知\n所有軟體\nCreate Your World\nPikara Science Studio\nrunX\n所有類別\nBug 回報\n功能建議\n效能問題\n相容性問題\n一般反饋\n進行中的\n所有狀態\n待處理\n已確認\n處理中\n已修復（待發布）\n已發布修復\n已關閉\n最新\n最多票\n最近更新\n0\nE2E: CYW crashes when pa"
+   "detail": "Create Your World.\nFree Forever.\n首頁\n所有應用程式\n已安裝應用程式\n更新管理\n下載管理\n共用運行環境\n反饋中心\n帳號\n法律與隱私\n設定\n— by pikara™\n官方\n社群 CE\nE2E 使用者\nWindows · x64\n反饋中心\n\n回報問題、提出建議，並追蹤處理進度。上傳前一定會先讓你預覽並確認內容與收件者。\n\nE2E 使用者\n新增反饋\n已連線到本機開發用線上服務：http://127.0.0.1:8787\n全部反饋\n我的反饋\n通知\n所有軟體\nCreate Your World\nPikara Science Studio\nrunX\n所有類別\nBug 回報\n功能建議\n效能問題\n相容性問題\n一般反饋\n進行中的\n所有狀態\n待處理\n已確認\n處理中\n已修復（待發布）\n已發布修復\n已關閉\n最新\n最多票\n最近更新\n沒有符合條件的反饋\n可以調整篩選條件，或新增一則反饋"
   },
   {
    "name": "preview hides secrets",
@@ -208,22 +210,22 @@
      "login": "E2E 使用者",
      "nickname": "E2E 使用者",
      "role": "user",
-     "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+     "user_id": "01M8HDGNW354TQ577AP8C5NDAR"
     },
     "board": "official",
     "category": "bug",
     "comments": 0,
-    "created_at": 1795879026,
+    "created_at": 1795880936,
     "fixed_in": null,
     "github": null,
-    "id": "6c3d0557-e1dc-47a2-a2e1-c46a98461dc2",
+    "id": "e7d754a3-68ac-4f7e-9d1b-155ffbfcee94",
     "my_vote": false,
-    "number": 3,
+    "number": 1,
     "product": "CreateYourWorld",
     "resolution": null,
     "status": "open",
     "title": "E2E: CYW crashes when password=[REDACTED:token] is in the log",
-    "updated_at": 1795879026,
+    "updated_at": 1795880936,
     "visibility": "public",
     "votes": 0
    }
@@ -233,7 +235,7 @@
    "pass": true,
    "detail": {
     "ok": {
-     "id": "pf23cd3d6c110dc21",
+     "id": "p55c3bbb829f24d0b",
      "sha256": "b30a2a3553d2db31f20161b39321ba18f9cadf45103f8a8f3d7af856112a17f9",
      "endpoint": "http://127.0.0.1:8787/v1/feedback",
      "payload": {
@@ -276,28 +278,28 @@
        "login": "E2E 使用者",
        "nickname": "E2E 使用者",
        "role": "user",
-       "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+       "user_id": "01M8HDGNW354TQ577AP8C5NDAR"
       },
       "board": "official",
       "body": "Details only for maintainers, reproduction attached",
       "category": "bug",
       "comments": 0,
-      "created_at": 1795879027,
+      "created_at": 1795880936,
       "duplicate_of": null,
       "environment": null,
       "events": [],
       "fixed_in": null,
       "github": null,
-      "id": "7d6ca692-828f-4c10-91f3-f476c7d8110f",
+      "id": "089d8df7-ab93-4058-a642-20d9e4747743",
       "labels": [],
       "my_vote": false,
-      "number": 4,
+      "number": 2,
       "product": "runX",
       "resolution": null,
       "status": "open",
       "subscribed": true,
       "title": "Security: path traversal in runX",
-      "updated_at": 1795879027,
+      "updated_at": 1795880936,
       "visibility": "security",
       "votes": 0
      },
@@ -311,7 +313,6 @@
    "name": "security report invisible to the public",
    "pass": true,
    "detail": [
-    "E2E: CYW crashes when password=[REDACTED:token] is in the log",
     "E2E: CYW crashes when password=[REDACTED:token] is in the log"
    ]
   },
@@ -454,7 +455,7 @@
       "language": "zh-TW",
       "scope": "ce",
       "status": "draft",
-      "accepted_at": 1795879030,
+      "accepted_at": 1795880940,
       "method": "gui-checkbox"
      },
      {
@@ -464,7 +465,7 @@
       "language": "zh-TW",
       "scope": "ce",
       "status": "draft",
-      "accepted_at": 1795879030,
+      "accepted_at": 1795880940,
       "method": "gui-checkbox"
      }
     ]
@@ -483,14 +484,14 @@
    "detail": {
     "ok": {
      "developer": {
-      "created_at": 1795879030,
-      "developer_id": "3aeb64c9-8a53-46a9-9b36-d01794d2cdf7",
+      "created_at": 1795880940,
+      "developer_id": "f8862ab3-bcce-4d32-bec8-473318357c0f",
       "display_name": "E2E Dev",
       "key": {
        "approved": null,
        "pending": null
       },
-      "namespace": "e2emx0k08qy"
+      "namespace": "e2emx0l561l"
      }
     }
    }
@@ -529,23 +530,23 @@
     "ok": {
      "software": {
       "categories": [],
-      "created_at": 1795879031,
+      "created_at": 1795880940,
       "description": "e2e test software",
       "feedback": {
        "mode": "cyw",
        "url": null
       },
       "homepage": null,
-      "id": "ce:e2emx0k08qy/HelloE2E",
+      "id": "ce:e2emx0l561l/HelloE2E",
       "kind": "app",
       "license": "MIT",
       "name": "HelloE2E",
-      "namespace": "e2emx0k08qy",
+      "namespace": "e2emx0l561l",
       "ownership": {
        "file": {
         "content": {
-         "nonce": "h6hitkz33xgbyx5tjsvuwmn8",
-         "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+         "nonce": "gakygebijykm4kbyzv5znmfd",
+         "user_id": "01M8HDGNW354TQ577AP8C5NDAR"
         },
         "path": ".cyw-ce/owner.json"
        },
@@ -561,7 +562,7 @@
       "status": "draft",
       "tagline": "e2e",
       "templates": {},
-      "updated_at": 1795879031
+      "updated_at": 1795880940
      }
     }
    }
@@ -600,7 +601,7 @@
    "name": "data export written to Downloads",
    "pass": true,
    "detail": {
-    "ok": "C:\\Users\\<user>\\Downloads\\cyw-account-export-1795879032.json"
+    "ok": "C:\\Users\\<user>\\Downloads\\cyw-account-export-1795880941.json"
    }
   },
   {
@@ -611,7 +612,7 @@
    "name": "unsigned official terms update refused (needs the Pikara key)",
    "pass": true,
    "detail": {
-    "err": "條款清單簽章無效：數位簽章驗證失敗：簽章格式錯誤：Invalid encoding in minisign data"
+    "err": "官方條款清單簽章無效（必須由 Pikara 金鑰離線簽署）：數位簽章驗證失敗：簽章格式錯誤：Invalid encoding in minisign data"
    }
   },
   {

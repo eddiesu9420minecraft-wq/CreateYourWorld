@@ -275,21 +275,24 @@ describe("mail, legal manifest, cleanup", () => {
     await expect(sendViaResend({ ...env, RESEND_API_KEY: "" }, { to: "a@example.test", subject: "s", text: "t" })).rejects.toThrow();
   });
 
-  it("legal manifests are signed (official → official key, ce → CE root) and verify; empty key → unsigned", async () => {
-    for (const [scope, pub] of [
-      ["official", env.TEST_OFFICIAL_PUBLIC],
-      ["ce", env.TEST_CE_ROOT_PUBLIC],
-    ] as const) {
-      const r = await callJson("GET", `/v1/legal/manifest?scope=${scope}`);
-      const m = JSON.parse(r.body.manifest);
-      expect(m).toMatchObject({ version: 1, scope });
-      expect(m.docs.every((d: any) => d.status === "draft")).toBe(true);
-      expect(await verify(r.body.signature, parsePublicKey(pub), { message: new TextEncoder().encode(r.body.manifest) })).toMatchObject({ ok: true });
-      const node = await fetch(`${env.TEST_COLLECTOR_URL}/verify`, { method: "POST", body: JSON.stringify({ message: r.body.manifest, signature: r.body.signature, public_key: pub }) });
-      expect(((await node.json()) as { ok: boolean }).ok).toBe(true);
-    }
-    const unsigned = await callJson("GET", "/v1/legal/manifest", { env: { OFFICIAL_LEGAL_SIGNING_KEY: "" } });
-    expect(unsigned.body.signature).toBeNull();
+  it("official manifest is served pre-signed byte-for-byte; CE manifest is signed by the short-term key (chain verifies)", async () => {
+    const off = await callJson("GET", "/v1/legal/manifest?scope=official");
+    const configured = JSON.parse(env.LEGAL_MANIFEST_OFFICIAL_SIGNED!);
+    expect(off.body).toEqual({ manifest: configured.manifest, signature: configured.signature });
+    expect(JSON.parse(off.body.manifest)).toMatchObject({ version: 1, scope: "official" });
+    expect(await verify(off.body.signature, parsePublicKey(env.TEST_PIKARA_PUBLIC), { message: new TextEncoder().encode(off.body.manifest) })).toMatchObject({ ok: true });
+    const node = await fetch(`${env.TEST_COLLECTOR_URL}/verify`, { method: "POST", body: JSON.stringify({ message: off.body.manifest, signature: off.body.signature, public_key: env.TEST_PIKARA_PUBLIC }) });
+    expect(((await node.json()) as { ok: boolean }).ok).toBe(true);
+
+    const ce = await callJson("GET", "/v1/legal/manifest?scope=ce");
+    expect(JSON.parse(ce.body.manifest)).toMatchObject({ version: 1, scope: "ce" });
+    expect(ce.body.cert).toEqual(JSON.parse(env.CE_SIGNING_CERT!)); // passed through unmodified
+    expect(ce.body.revocations).toEqual(JSON.parse(env.CE_REVOCATIONS!));
+    const chain = await fetch(`${env.TEST_COLLECTOR_URL}/verify-chain`, {
+      method: "POST",
+      body: JSON.stringify({ content: ce.body.manifest, signature: ce.body.signature, cert: ce.body.cert, revocations: ce.body.revocations, purpose: "ce-legal" }),
+    });
+    expect(await chain.json()).toMatchObject({ ok: true, serial: 7 });
   });
 
   it("scheduled cleanup deletes expired limiter rows, tokens and dedupe keys", async () => {

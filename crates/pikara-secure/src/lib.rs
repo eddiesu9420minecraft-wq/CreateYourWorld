@@ -10,10 +10,12 @@
 //! * [`manifest`]: signed `update.json` verification with anti-downgrade / anti-replay rules.
 //! * [`artifact`]: one-pass streaming SHA-256 + minisign verification of downloaded files.
 //! * [`keys`]: trusted public keys compiled into the binary. They are never fetched remotely.
+//! * [`chain`]: offline CE root → short-lived, revocable signing keys (certificates + revocation list).
 //!
 //! Every check fails closed. There is deliberately no "skip verification" switch.
 
 pub mod artifact;
+pub mod chain;
 pub mod doh;
 pub mod error;
 pub mod keys;

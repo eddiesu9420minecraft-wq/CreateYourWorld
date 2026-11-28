@@ -71,6 +71,7 @@ export const router = new Router()
   .add({ method: "POST", path: "/v1/human/:id/complete", handler: human.humanComplete, bucket: "write", perIp: true })
   // ---- legal --------------------------------------------------------------------------------------------
   .add({ method: "GET", path: "/v1/legal/manifest", handler: ce.legalManifest })
+  .add({ method: "GET", path: "/v1/legal/docs/:doc/:lang/:version", handler: ce.legalDoc })
   // ---- feedback --------------------------------------------------------------------------------------------
   .add({ method: "POST", path: "/v1/feedback", handler: fb.createFeedback, bucket: ["feedback.create.hour", "feedback.create.day"] })
   .add({ method: "GET", path: "/v1/feedback", handler: fb.listFeedback })

@@ -5,6 +5,7 @@
 //   node test/tools/minisign.mjs keygen                   → prints an unencrypted secret key + public key (throwaway)
 //   node test/tools/minisign.mjs verify <pubkey-file|RW..> <file> <file.minisig>
 //   node test/tools/minisign.mjs verify-fixture [path]    → verifies test/fixtures/ce-index.generated.json
+//                                                           (root → cert → index, revocations)
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign as edSign, verify as edVerify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { blake2b } from "@noble/hashes/blake2.js";
@@ -95,6 +96,57 @@ export function verify(message, sigText, pubText) {
   return { ok: true, trustedComment: trusted };
 }
 
+// ---- CE chain: root → short-term signing cert (+ revocation list) → content ------------------------------------
+
+/** Public key line of a secret key file. */
+export function publicLineOf(secretText) {
+  const sk = secretFromText(secretText);
+  return b64(Buffer.concat([Buffer.from("Ed"), sk.keyId, sk.pk]));
+}
+
+/**
+ * Verifies what a CYW client verifies: the cert and the revocation list are signed by the CE root; the cert is valid
+ * now, has `purpose`, is not revoked; the content is signed by the cert's key.
+ */
+export function verifyChain({ rootPublicKey, cert, revocations, content, signature, purpose, now = Math.floor(Date.now() / 1000) }) {
+  const c1 = verify(Buffer.from(cert.cert, "utf8"), cert.signature, rootPublicKey);
+  if (!c1.ok) return { ok: false, reason: `cert: ${c1.reason}` };
+  const r1 = verify(Buffer.from(revocations.list, "utf8"), revocations.signature, rootPublicKey);
+  if (!r1.ok) return { ok: false, reason: `revocations: ${r1.reason}` };
+  const c = JSON.parse(cert.cert);
+  const r = JSON.parse(revocations.list);
+  if (c.version !== 1 || c.type !== "cyw-ce-signing-key") return { ok: false, reason: "cert type" };
+  if (r.version !== 1 || r.type !== "cyw-ce-revocations") return { ok: false, reason: "revocations type" };
+  if (now < c.not_before || now > c.not_after) return { ok: false, reason: "cert not valid now" };
+  if (!c.purposes.includes(purpose)) return { ok: false, reason: "purpose" };
+  if (r.revoked.some((x) => x.serial === c.serial || x.key_id === c.key_id)) return { ok: false, reason: "revoked" };
+  if (keyIdHex(parsePublicKey(c.public_key).keyId) !== c.key_id) return { ok: false, reason: "cert key_id" };
+  const v = verify(Buffer.from(content, "utf8"), signature, c.public_key);
+  if (!v.ok) return { ok: false, reason: `content: ${v.reason}` };
+  return { ok: true, serial: c.serial, key_id: c.key_id, trustedComment: v.trustedComment };
+}
+
+/** Issues a short-term signing cert signed by the root (what the Owner's offline tool does). */
+export function issueCert(rootSecret, signingSecret, { serial, notBefore, notAfter, purposes }) {
+  const line = publicLineOf(signingSecret);
+  const cert = JSON.stringify({
+    version: 1,
+    type: "cyw-ce-signing-key",
+    serial,
+    key_id: keyIdHex(parsePublicKey(line).keyId),
+    public_key: line,
+    not_before: notBefore,
+    not_after: notAfter,
+    purposes,
+  });
+  return { cert, signature: sign(Buffer.from(cert, "utf8"), rootSecret, `cyw-ce-signing-key serial ${serial}`, "CE root (THROWAWAY test key)") };
+}
+
+export function issueRevocations(rootSecret, { sequence, revoked, issuedAt = Math.floor(Date.now() / 1000) }) {
+  const list = JSON.stringify({ version: 1, type: "cyw-ce-revocations", sequence, issued_at: issuedAt, revoked });
+  return { list, signature: sign(Buffer.from(list, "utf8"), rootSecret, `cyw-ce-revocations sequence ${sequence}`, "CE root (THROWAWAY test key)") };
+}
+
 // ---- CLI ------------------------------------------------------------------------------------------------
 const isMain = process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").split("/").pop());
 if (isMain) {
@@ -111,7 +163,16 @@ if (isMain) {
   } else if (cmd === "verify-fixture") {
     const path = args[0] ?? new URL("../fixtures/ce-index.generated.json", import.meta.url);
     const f = JSON.parse(readFileSync(path, "utf8"));
-    const r = verify(Buffer.from(f.index, "utf8"), f.signature, f.public_key);
+    // the fixture was produced moments ago, but allow checking it later: validate the cert window at generation time
+    const r = verifyChain({
+      rootPublicKey: f.root_public_key,
+      cert: f.cert,
+      revocations: f.revocations,
+      content: f.index,
+      signature: f.signature,
+      purpose: "ce-index",
+      now: f.generated_at ?? Math.floor(Date.now() / 1000),
+    });
     console.log(JSON.stringify({ ...r, sequence: JSON.parse(f.index).sequence }));
     process.exit(r.ok ? 0 : 1);
   } else {

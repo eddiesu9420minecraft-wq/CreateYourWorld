@@ -193,12 +193,6 @@ export async function verify(
   return { ok: true, trustedComment: s.trustedComment, keyIdHex: keyIdHex(s.keyId) };
 }
 
-/** Configured signing key (secret), or null when the value is empty (→ unsigned). */
-export function loadSigningKey(value: string | undefined): SecretKey | null {
-  if (!value || !value.trim()) return null;
-  return parseSecretKey(value);
-}
-
 export function publicOf(sk: SecretKey): PublicKey {
   const line = encodePublicKey(sk.keyId, sk.pk);
   return { keyId: sk.keyId, pk: sk.pk, keyIdHex: keyIdHex(sk.keyId), line };

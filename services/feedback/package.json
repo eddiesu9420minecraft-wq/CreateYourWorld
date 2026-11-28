@@ -5,10 +5,14 @@
   "type": "module",
   "description": "Create Your World Feedback Center backend (Cloudflare Worker + D1 + R2). Local only until deployment is approved.",
   "scripts": {
+    "gen:legal": "node scripts/gen-legal-texts.mjs",
+    "check:legal": "node scripts/gen-legal-texts.mjs --check",
+    "pretest": "node scripts/gen-legal-texts.mjs",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.node.json",
-    "fixture:ce": "vitest run test/api/ce-flow.test.ts && node test/tools/minisign.mjs verify-fixture",
+    "typecheck": "node scripts/gen-legal-texts.mjs && tsc -p tsconfig.json && tsc -p tsconfig.node.json",
+    "fixture:ce": "node scripts/gen-legal-texts.mjs && vitest run test/api/ce-flow.test.ts && node test/tools/minisign.mjs verify-fixture",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "predev": "node scripts/gen-legal-texts.mjs",
     "dev": "wrangler d1 migrations apply DB --local && wrangler dev --local --ip 127.0.0.1 --port 8787 --var ENVIRONMENT:development"
   },
   "devDependencies": {

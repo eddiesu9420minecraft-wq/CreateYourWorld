@@ -328,3 +328,68 @@
 - 真實的 Resend 寄信、Turnstile、GitHub OAuth 與 Issues 同步：需要雲端帳號與金鑰，需你批准。目前以本機 dev 信箱、測試金鑰與模擬的 GitHub 測試。
 - macOS（Keychain）／Linux（Secret Service）的憑證儲存：本機無此平台，交由 CI 的 4 平台矩陣驗證（CI 已加裝 libdbus）。
 - 完整 git 歷史的機密掃描用 Node 掃描器完成：0 個真實憑證，33 個測試用假值都已列入允許清單。gitleaks 沒有安裝（需要下載），CI 中的 gitleaks 會以 release checksum 驗證後執行。
+
+## 2026-11-29 · 離線根金鑰、CE 短期簽署金鑰、條款全文 API、secret-scan、安全測試 · Windows 11 x64 ＋ CI 4 平台
+
+### secret-scan 失敗的真正原因（已修正，沒有停用掃描）
+- CI 的 gitleaks 抓到 2 項：
+  1. `docs/feedback/online-e2e-report.json`（adacc73）含有一個 **Email 驗證碼**。它來自本機開發資料庫中的虛構帳號，該資料庫已刪除，這個驗證碼無法使用。原因是端到端腳本把測試信件內文寫進了報告。
+  2. `redact.rs` 測試中的假值 `authorization: token 0123456789abcdef` 沒有列入精確允許清單。
+- 修正方式：
+  - 清除報告內的驗證碼；端到端腳本改為一律遮蔽驗證碼、Token 與工作階段值，不再寫入信件內文。
+  - 歷史中那一筆以**單一 fingerprint** 列入 `.gitleaksignore` 並寫明原因（沒有萬用規則）。
+  - 假值以「檔案 AND 精確值」的方式列入允許清單。
+- 結果：f925525 起 secret-scan 通過；其他新的發現仍會讓掃描失敗。
+
+### 金鑰設計（`docs/security/KEYS.md`）
+- **Pikara 官方根只放離線環境**：
+  - `release.yml` 不再讀取簽章金鑰；CI 只建置未簽章的安裝包，產生 `.sig` 就會直接失敗。
+  - 由 Owner 在離線環境執行 `tools/release/sign-offline.mjs` 簽章並驗證。
+  - 公開發布是獨立、手動的工作，會重新驗證所有簽章。
+  - 以一次性的 Tauri 金鑰模擬「用錯誤或惡意金鑰簽章」：腳本在 `verify_artifact` 回報 `REJECTED`（金鑰 ID 不符）並中止，沒有上傳任何東西。
+- **CE**：
+  - 離線的根金鑰簽發短期簽署金鑰憑證（最長 90 天，用途為 ce-index／ce-legal），並簽署撤銷清單（序號不可倒退）。
+  - Worker 只持有短期簽署金鑰；憑證或撤銷清單不合規時一律回傳 503，不簽任何東西。
+- **官方條款清單**由 Pikara 金鑰離線簽署，伺服器原樣提供。條款全文 API 在提供全文前會核對 SHA-256。
+
+### 自動化測試（實際執行）
+- `services/feedback`：**19 個檔案、240 項全數通過**。新增簽署鏈測試：
+  - 憑證過期或尚未生效、金鑰不符、缺少用途、序號或金鑰 ID 已撤銷 → 503；
+  - 獨立的 Node 驗證器驗證根 → 憑證 → 索引；
+  - 竄改的官方清單 → 拒絕；條款全文雜湊不符 → 404；路徑穿越 → 400。
+  - 突變測試：停用撤銷檢查 → 1 項失敗；停用全文雜湊檢查 → 1 項失敗。
+- `tools/keys/cyw-keys.test.mjs`：**5／5**。
+  - BLAKE2b 與 node:crypto 及 RFC 參考值一致；
+  - 簽發與撤銷規則（> 90 天、用途、序號遞增、竄改的憑證）；
+  - 拒絕把私鑰寫進儲存庫。
+- `cargo test`：
+  - cyw-core **80 項**通過。新增：
+    - 簽署鏈規則（過期、尚未生效、> 90 天、用途、依序號或金鑰 ID 撤銷、自簽憑證、根金鑰或 Pikara 金鑰當作簽署金鑰、撤銷清單回滾、竄改的憑證）；
+    - 撤銷清單序號會被保存；
+    - legacy 簽章在檔案、索引與憑證上都被拒絕；
+    - CE 項目無法冒充官方軟體；
+    - 條款清單：只用於索引的金鑰不能簽條款，範圍與簽章方式必須一致。
+  - **跨實作驗證**：Worker 產生的鏈（根 → 憑證 → 索引），以及離線工具 `cyw-keys.mjs` 產生的鏈，都能在 Rust 中通過驗證；換一把根金鑰就失敗。
+  - pikara-secure 16 項、cyw-cli 18 項通過；`tsc` 通過。
+
+### 安全測試對照
+| 攻擊類型 | 測試（實際執行） |
+|---|---|
+| 權限提升 | Worker `test/security/roles`、`accounts`（徽章與角色無法自行設定、step-up）、`ce`（審核者不能自審、作者之間互相隔離）；GUI 端到端：一般使用者無法改狀態、讀管理資料或審核；Rust：橋接無法呼叫憑證與同意相關端點。 |
+| 帳號暴力破解 | Worker `security/accounts`：漸進式冷卻（共用 IP 不會誤鎖其他人，受害者也不會被其他 IP 的攻擊者鎖住）、每個 IP 的註冊上限、並行請求只有剛好上限數量成功；GUI 端到端：錯誤密碼被拒。 |
+| 簽章偽造 | Rust：legacy 簽章、錯誤金鑰、竄改的索引、憑證或撤銷清單、根金鑰直接簽署；pikara-secure：12 項攻擊測試；Worker：`security/signing`、未簽章或簽錯的 release 被拒。 |
+| 惡意更新 | pikara-secure：偽造或竄改的 update.json、降級與重放、檔案與 URL 綁定；`sign-offline.mjs` 用錯誤金鑰會中止；CE：索引回滾、撤銷清單回滾、已撤銷的簽署金鑰。 |
+| CE 冒充官方 | Rust：使用官方 ID 或名稱（任何拼法）、保留的命名空間、索引中的 `source` 欄位 → 全部被排除或忽略；來源紀錄不符就拒絕處理；安裝資料夾與鎖檔分開。Worker：保留名稱、`claims_official` → 400。GUI：社群軟體一律標示「非 Pikara 官方軟體」。 |
+
+### GUI 端到端（新簽署鏈）
+- `tools/test/cyw-online-e2e.mjs`：**58／58，沒有主控台錯誤**。這次 CE 索引由一次性的離線根經過短期簽署金鑰簽署。
+- `legal_check_updates`：CE 範圍經簽署鏈驗證通過；官方範圍尚未有 Pikara 金鑰的簽章，因此被拒（符合設計）。
+- `ui-motion` 26／26。
+
+### 跨平台
+- CI（adacc73）：`test (windows-latest)`、`test (macos-15)`（ARM64）、`test (macos-15-intel)`、`test (ubuntu-22.04)` **全部通過**，涵蓋 cyw-core（含帳號、keyring、CE 與法律測試）、cyw-cli、pikara-secure 和 Worker 測試。本次提交也會跑同一組矩陣，結果以 PR 上的 CI 為準。
+- 官方軟體免登入：安裝、更新與啟動的程式路徑完全不經過帳號模組；CI 的 `cyw` 網路測試在沒有帳號的情況下完成下載與安裝。
+
+### 未驗證／需要你操作
+- 實際的離線簽章儀式（你的 Pikara 金鑰、CE 根）以及刪除 Actions secrets，都需要你本人執行。
+- 真正的 CE 安裝（公開且已簽章的 GitHub release）、Resend、Turnstile、OAuth：沒有建立任何雲端或付費資源。
