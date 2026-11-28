@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ACTIVE_STATES, ARCH_LABEL, OS_LABEL, fb } from "./api";
+import { ACTIVE_STATES, ARCH_LABEL, OS_LABEL, api, errText, fb, type Mode } from "./api";
 import { PikaraLogo, RevealOverlay } from "@pikara/splash";
 import { MAIN_BACKGROUND, splashBridge, transport } from "./splash";
 import { StoreProvider, useStore } from "./store";
@@ -8,11 +8,17 @@ import { Icon } from "./components/Icon";
 import { ProductDetail } from "./components/Product";
 import { AllAppsPage, HomePage, InstalledPage, UpdatesPage } from "./pages/AppsPages";
 import { DownloadsPage, RuntimePage, SettingsPage } from "./pages/SystemPages";
-import { FeedbackPage } from "./pages/FeedbackPage";
+import { FeedbackPage, type ComposeIntent } from "./pages/FeedbackPage";
+import { AccountPage } from "./pages/AccountPage";
+import { PrivacyCenter } from "./pages/PrivacyCenter";
+import { DeveloperPage } from "./pages/DeveloperPage";
+import { CommunityTermsModal, ceMissing } from "./pages/CommunityTerms";
+import { useAccountStatus } from "./pages/online";
+import type { LegalDoc } from "./api";
 
-export type Page = "home" | "apps" | "installed" | "updates" | "downloads" | "runtime" | "feedback" | "settings";
+export type Page = "home" | "apps" | "installed" | "updates" | "downloads" | "runtime" | "feedback" | "account" | "legal" | "developer" | "settings";
 
-const NAV: { id: Page; label: string; icon: string }[] = [
+const NAV: { id: Page; label: string; icon: string; ceOnly?: boolean }[] = [
   { id: "home", label: "首頁", icon: "home" },
   { id: "apps", label: "所有應用程式", icon: "apps" },
   { id: "installed", label: "已安裝應用程式", icon: "installed" },
@@ -20,6 +26,9 @@ const NAV: { id: Page; label: string; icon: string }[] = [
   { id: "downloads", label: "下載管理", icon: "downloads" },
   { id: "runtime", label: "共用運行環境", icon: "runtime" },
   { id: "feedback", label: "反饋中心", icon: "feedback" },
+  { id: "developer", label: "開發者中心", icon: "code", ceOnly: true },
+  { id: "account", label: "帳號", icon: "user" },
+  { id: "legal", label: "法律與隱私", icon: "legal" },
 ];
 
 function Shell() {
@@ -32,7 +41,11 @@ function Shell() {
 }
 
 function ShellInner() {
-  const { products, jobs, info, loading, refresh, toasts, dismissToast, toast } = useStore();
+  const { products, jobs, info, loading, refresh, toasts, dismissToast, toast, settings } = useStore();
+  const ce = settings?.mode === "ce";
+  const { status: acct, reload: reloadAccount } = useAccountStatus();
+  const [intent, setIntent] = useState<ComposeIntent | null>(null);
+  const clearIntent = useCallback(() => setIntent(null), []);
   const [unread, setUnread] = useState(0);
   const seen = useRef(new Set<string>());
   // background check (Rust, every 10 min while signed in): unread replies / status changes / released fixes
@@ -61,7 +74,18 @@ function ShellInner() {
     feedback: unread,
   };
 
-  const go = (p: Page) => setPage(p);
+  const go = useCallback((p: Page) => setPage(p), []);
+  // other pages (e.g. Settings → Privacy Center) ask to navigate
+  useEffect(() => {
+    const on = (e: Event) => setPage((e as CustomEvent<Page>).detail);
+    window.addEventListener("cyw:navigate", on);
+    return () => window.removeEventListener("cyw:navigate", on);
+  }, []);
+  // account://changed is handled by useAccountStatus; profile edits refresh the chip on navigation
+  useEffect(() => { reloadAccount(); }, [page, reloadAccount]);
+  // the Developer Center exists only in CE mode
+  useEffect(() => { if (!ce && page === "developer") setPage("home"); }, [ce, page]);
+  const report = useCallback((i: ComposeIntent) => { setIntent(i); setPage("feedback"); }, []);
   const search = (q: string) => {
     setQuery(q);
     if (q && page !== "apps" && page !== "installed") setPage("apps");
@@ -78,7 +102,7 @@ function ShellInner() {
           </div>
         </div>
         <nav>
-          {NAV.map((n) => (
+          {NAV.filter((n) => !n.ceOnly || ce).map((n) => (
             <button key={n.id} className={`nav-item${page === n.id ? " active" : ""}`} onClick={() => go(n.id)}>
               {page === n.id && <motion.span layoutId="nav-indicator" className="nav-indicator" transition={indicator} />}
               <Icon name={n.icon} />
@@ -103,6 +127,11 @@ function ShellInner() {
             <input placeholder="搜尋 Pikara 應用程式" value={query} onChange={(e) => search(e.target.value)} />
           </div>
           <div className="grow" />
+          <ModeSwitch />
+          <button className={`chip small acct-chip${page === "account" ? " active" : ""}`} onClick={() => go("account")} title="CYW 帳號（只用於線上服務）">
+            <Icon name="user" size={14} />
+            <span>{acct?.signedIn && acct.user ? acct.user.nickname : "登入"}</span>
+          </button>
           {info && (
             <span className="chip small">{OS_LABEL[info.platform.os] ?? info.platform.os} · {ARCH_LABEL[info.platform.arch] ?? info.platform.arch}{info.platform.rosetta ? "（Rosetta）" : ""}</span>
           )}
@@ -118,7 +147,10 @@ function ShellInner() {
             {page === "updates" && <UpdatesPage onOpen={setDetailId} />}
             {page === "downloads" && <DownloadsPage />}
             {page === "runtime" && <RuntimePage />}
-            {page === "feedback" && <FeedbackPage unread={unread} onUnread={setUnread} />}
+            {page === "feedback" && <FeedbackPage unread={unread} onUnread={setUnread} go={go} intent={intent} onIntentDone={clearIntent} />}
+            {page === "account" && <AccountPage go={go} />}
+            {page === "legal" && <PrivacyCenter go={go} report={report} />}
+            {page === "developer" && ce && <DeveloperPage go={go} />}
             {page === "settings" && <SettingsPage />}
           </PageTransition>
         </main>
@@ -133,6 +165,43 @@ function ShellInner() {
         </AnimatePresence>
       </div>
     </div>
+  );
+}
+
+/**
+ * Official / CE community mode. Only changes what is shown by default; every package keeps its own source.
+ * The first switch to CE asks for the community guidelines (own unticked checkbox); cancelling stays official.
+ */
+function ModeSwitch() {
+  const { settings, toast } = useStore();
+  const [busy, setBusy] = useState(false);
+  const [gate, setGate] = useState<LegalDoc[] | null>(null);
+  const mode: Mode = settings?.mode ?? "official";
+  const pick = async (m: Mode) => {
+    if (m === mode || busy) return;
+    setBusy(true);
+    try {
+      if (m === "ce") {
+        const missing = await ceMissing("zh-TW");
+        if (missing.length) { setGate(missing); return; }
+      }
+      await api.setMode(m);
+      toast("info", m === "ce" ? "已切換到 CYW-CE 社群模式：顯示第三方作者發布的軟體" : "已切換到 Pikara 官方模式");
+    } catch (e) { toast("error", errText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <>
+    <AnimatePresence>
+      {gate && <CommunityTermsModal key="ce-terms" initial={gate} onDone={(switched) => {
+        setGate(null);
+        if (switched) toast("info", "已切換到 CYW-CE 社群模式：顯示第三方作者發布的軟體");
+      }} />}
+    </AnimatePresence>
+    <div className="mode-switch" role="radiogroup" aria-label="軟體庫模式">
+      <button role="radio" aria-checked={mode === "official"} className={mode === "official" ? "on" : ""} onClick={() => pick("official")}>官方</button>
+      <button role="radio" aria-checked={mode === "ce"} className={mode === "ce" ? "on ce" : ""} onClick={() => pick("ce")}>社群 CE</button>
+    </div>
+    </>
   );
 }
 

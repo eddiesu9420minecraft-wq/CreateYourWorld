@@ -3,7 +3,7 @@ import { env } from "cloudflare:test";
 import { expect } from "vitest";
 import { hmacSha256Hex } from "../src/crypto";
 import type { Env } from "../src/env";
-import { setGitHubFetch } from "../src/github";
+import { setOutboundFetch as setGitHubFetch } from "../src/outbound";
 import { handle } from "../src/index";
 
 export { env };
@@ -51,21 +51,44 @@ export async function callJson<T = any>(method: string, path: string, opts: Call
 export interface Session {
   token: string;
   login: string;
-  user: { login: string; role: string; avatar_url: string | null };
+  user_id: string;
+  user: any;
+  stepUp: string;
+  refresh: string;
+  device_id: string;
+  email: string;
 }
 
-export async function login(role: "user" | "developer" | "maintainer" = "user", name?: string, extra: Record<string, unknown> = {}): Promise<Session> {
-  const l = name ?? uniq(role[0]);
-  const r = await callJson("POST", "/v1/auth/dev", { body: { login: l, role, ...extra } });
-  expect(r.status).toBe(200);
-  return { token: r.body.session, login: l, user: r.body.user };
+export type DevRole = "user" | "developer" | "maintainer" | "ce_reviewer" | "ce_admin";
+
+/** Dev sign-in: creates a verified account (<login>@example.test) with the role(s); returns tokens + a step-up token. */
+export async function login(role: DevRole | DevRole[] = "user", name?: string, extra: Record<string, unknown> = {}): Promise<Session> {
+  const roles = Array.isArray(role) ? role : [role];
+  const l = name ?? uniq(roles[0][0]);
+  const boot = l === BOOTSTRAP_MAINTAINER ? { user_id: BOOTSTRAP_ID, github_login: BOOTSTRAP_MAINTAINER, github_id: 424242 } : {};
+  const r = await callJson("POST", "/v1/auth/dev", { body: { login: l, roles, ...boot, ...extra } });
+  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  return {
+    token: r.body.access_token,
+    login: l,
+    user_id: r.body.user.user_id,
+    user: { ...r.body.user, login: r.body.user.nickname },
+    stepUp: r.body.step_up_token,
+    refresh: r.body.refresh_token,
+    device_id: r.body.device_id,
+    email: r.body.user.email,
+  };
 }
 
-/** The bootstrap maintainer configured in vitest.config.ts (MAINTAINER_LOGINS). */
+/** The bootstrap maintainer configured in vitest.config.ts (OFFICIAL_MAINTAINER_USER_IDS). */
 export const BOOTSTRAP_MAINTAINER = "boss-maintainer";
+export const BOOTSTRAP_ID = "01JDZZZZZZZZZZZZZZZZZZZZZ1";
+
+/** Headers carrying the session's step-up token. */
+export const su = (s: Session) => ({ "X-Step-Up": s.stepUp });
 
 export async function serviceToken(maintainer: Session, role: "agent" | "cyws", name = uniq(role)): Promise<string> {
-  const r = await callJson("POST", "/v1/admin/tokens", { token: maintainer.token, body: { name, role } });
+  const r = await callJson("POST", "/v1/admin/tokens", { token: maintainer.token, body: { name, role }, headers: su(maintainer) });
   expect(r.status).toBe(201);
   return r.body.token;
 }

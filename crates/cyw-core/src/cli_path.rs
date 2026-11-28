@@ -285,7 +285,7 @@ mod tests {
             InstalledVersion { tag: tag.into(), dir, launch: exe, kind: InstallKind::Archive, asset_name: "t.zip".into(), size: 1, verification: VerifyReport::default(), installed_at: 0 }
         };
         let mut db = InstalledDb::default();
-        db.apps.insert("tool".into(), InstalledApp { product_id: "tool".into(), current: "v1".into(), versions: vec![mk("v1", b"one")], on_path: true });
+        db.apps.insert("tool".into(), InstalledApp { source: Default::default(), product_id: "tool".into(), current: "v1".into(), versions: vec![mk("v1", b"one")], on_path: true });
 
         assert!(sync(&paths, std::slice::from_ref(&p), &db).is_empty());
         let target = bin_dir(&paths).join(binary_name(&p).unwrap());

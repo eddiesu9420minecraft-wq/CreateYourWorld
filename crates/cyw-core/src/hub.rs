@@ -37,6 +37,9 @@ pub struct Core {
     /// Last PATH-sync problem per product (shown on the product; cleared when a sync succeeds).
     pub cli_problems: Mutex<std::collections::BTreeMap<String, String>>,
     installed_mtime: Mutex<Option<std::time::SystemTime>>,
+    settings_mtime: Mutex<Option<std::time::SystemTime>>,
+    /// Verified CYW-CE index (see `ce`). Separate from the official `catalog`.
+    pub ce: RwLock<crate::ce::CeState>,
 }
 
 fn mtime(p: &std::path::Path) -> Option<std::time::SystemTime> {
@@ -78,17 +81,55 @@ impl Core {
             hardware: tokio::sync::OnceCell::new(),
             cli_problems: Mutex::new(Default::default()),
             installed_mtime: Mutex::new(None),
+            settings_mtime: Mutex::new(None),
+            ce: RwLock::new(crate::ce::CeState::default()),
             http,
             paths,
         })
     }
 
-    /// Look a product up by its identifier (full product name, case-insensitive; no aliases).
-    pub fn product(&self, id: &str) -> anyhow::Result<&Product> {
-        crate::ids::find(&self.catalog, id).ok_or_else(|| {
+    /// Look a package up by its identifier. Official ids (full product name, case-insensitive; no aliases) come
+    /// only from the bundled catalog; `ce:<namespace>/<Name>` ids come only from the verified CE index.
+    pub fn product(&self, id: &str) -> anyhow::Result<Product> {
+        if crate::source::looks_ce(id) {
+            let st = self.ce.read().unwrap();
+            let idx = st.index.as_ref().ok_or_else(|| anyhow!("社群軟體索引尚未載入：{}", st.error.clone().unwrap_or_else(|| "請先重新整理 CE 軟體庫".into())))?;
+            let s = idx.find(id).ok_or_else(|| anyhow!("CE 軟體庫中沒有 {id}"))?;
+            return idx.product(s).ok_or_else(|| anyhow!("{id} 的作者金鑰未經驗證"));
+        }
+        crate::ids::find(&self.catalog, id).cloned().ok_or_else(|| {
             let s = crate::ids::suggestions(&self.catalog, id);
             if s.is_empty() { anyhow!("未知的產品：{id}") } else { anyhow!("未知的產品：{id}（是不是：{}？）", s.join("、")) }
         })
+    }
+
+    /// The package for a recorded source. A record's source must match its id's form; trust is taken from the
+    /// record's source, never from the current mode.
+    pub fn product_for(&self, id: &str, source: crate::source::Source) -> anyhow::Result<Product> {
+        let is_ce = crate::source::looks_ce(id);
+        match (source, is_ce) {
+            (crate::source::Source::Official, false) | (crate::source::Source::Ce, true) => {}
+            _ => bail!("{id} 的來源紀錄（{}）與 ID 不符，拒絕處理", source.as_str()),
+        }
+        let p = self.product(id)?;
+        if p.source != source {
+            bail!("{id} 的來源不符，拒絕處理");
+        }
+        Ok(p)
+    }
+
+    /// Re-read settings.json if another process (the `cyw` CLI, e.g. `cyw mode ce`) changed it.
+    /// Returns true when the settings changed.
+    pub fn refresh_settings(&self) -> bool {
+        let m = mtime(&self.paths.settings_file());
+        let mut last = self.settings_mtime.lock().unwrap();
+        if *last == m {
+            return false;
+        }
+        *last = m;
+        let s: Settings = crate::util::load_json(&self.paths.settings_file());
+        *self.settings.write().unwrap() = s.clamp();
+        true
     }
 
     /// Load installed.json and settings.json from disk (migrating legacy identifiers, persisted under the
@@ -100,6 +141,8 @@ impl Core {
             save_json(&self.paths.settings_file(), &s)?;
         }
         *self.settings.write().unwrap() = s.clamp();
+        *self.settings_mtime.lock().unwrap() = mtime(&self.paths.settings_file());
+        crate::ce::load_cached(self);
         let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
         if crate::ids::migrate_installed(&mut db, &self.catalog) {
             save_json(&self.paths.installed_file(), &db)?;
@@ -146,6 +189,7 @@ impl Core {
         let s = s.clamp();
         save_json(&self.paths.settings_file(), &s)?;
         *self.settings.write().unwrap() = s;
+        *self.settings_mtime.lock().unwrap() = mtime(&self.paths.settings_file());
         Ok(r)
     }
 
@@ -226,6 +270,25 @@ pub struct ProductView {
     pub cli: Option<String>,
     pub on_path: bool,
     pub path_problem: Option<String>,
+    /// Official or CE. Shown on every product so community software is never presented as official.
+    pub origin: crate::source::Source,
+    /// CE only: publisher information from the signed index.
+    pub ce: Option<CeMeta>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CeMeta {
+    pub namespace: String,
+    pub author: String,
+    pub author_user_id: String,
+    pub author_verified: bool,
+    pub author_key_id: String,
+    pub license: String,
+    pub homepage: Option<String>,
+    pub feedback_mode: String,
+    pub feedback_url: Option<String>,
+    pub maintainers: Vec<String>,
 }
 
 fn release_view(p: &Product, r: &GhRelease, plat: &Platform) -> ReleaseView {
@@ -279,7 +342,33 @@ pub async fn product_view(core: &SharedCore, p: &Product, force: bool) -> Produc
         cli: crate::cli_path::binary_name(p),
         on_path: installed_on_path(core, p),
         path_problem: if p.cli.is_some() { cli_problem } else { None },
+        origin: p.source,
+        ce: None,
     };
+    if p.source == crate::source::Source::Ce {
+        // community software: versions come only from the verified CE index, never from a GitHub listing
+        let st = core.ce.read().unwrap();
+        let Some(idx) = st.index.as_ref() else { view.status = "offline"; view.warning = st.error.clone(); return view };
+        let Some(s) = idx.find(&p.id) else { view.status = "offline"; return view };
+        let a = idx.authors.get(&s.namespace);
+        view.ce = Some(CeMeta {
+            namespace: s.namespace.clone(),
+            author: a.map(|a| a.nickname.clone()).unwrap_or_default(),
+            author_user_id: a.map(|a| a.user_id.clone()).unwrap_or_default(),
+            author_verified: a.is_some_and(|a| a.verified),
+            author_key_id: a.map(|a| a.key_id.clone()).unwrap_or_default(),
+            license: s.license.clone(),
+            homepage: s.homepage.clone(),
+            feedback_mode: s.feedback.mode.clone(),
+            feedback_url: s.feedback.url.clone(),
+            maintainers: s.maintainers.clone(),
+        });
+        view.source = Some("ce-index");
+        let rels = idx.releases(s);
+        drop(st);
+        fill_releases(core, p, &mut view, rels);
+        return view;
+    }
     let Some(repo) = &p.repo else { return view };
 
     let result = match core.github.releases(repo, force).await {
@@ -293,12 +382,16 @@ pub async fn product_view(core: &SharedCore, p: &Product, force: bool) -> Produc
     view.warning = result.warning;
     view.fetched_at = Some(result.fetched_at);
     view.source = Some(result.source);
-    if result.releases.is_empty() {
-        return view; // in development: nothing published yet
-    }
+    fill_releases(core, p, &mut view, result.releases);
+    view
+}
 
-    let mut releases: Vec<ReleaseView> = result
-        .releases
+fn fill_releases(core: &Core, p: &Product, view: &mut ProductView, list: Vec<GhRelease>) {
+    let channel = view.channel;
+    if list.is_empty() {
+        return; // in development: nothing published yet
+    }
+    let mut releases: Vec<ReleaseView> = list
         .iter()
         .map(|r| release_view(p, r, &core.platform))
         .filter(|r| channel.includes(r.channel))
@@ -312,20 +405,42 @@ pub async fn product_view(core: &SharedCore, p: &Product, force: bool) -> Produc
         }
     }
     view.releases = releases;
-    view
+}
+
+/// Products of the verified CE index (no network access: versions are in the signed index).
+pub async fn ce_views(core: &SharedCore) -> Vec<ProductView> {
+    let products: Vec<Product> = {
+        let st = core.ce.read().unwrap();
+        st.index.as_ref().map(|i| i.software.iter().filter_map(|s| i.product(s)).collect()).unwrap_or_default()
+    };
+    let mut v = Vec::new();
+    for p in products {
+        v.push(product_view(core, &p, false).await);
+    }
+    v
+}
+
+/// Releases of a package from its own source only.
+async fn source_releases(core: &SharedCore, p: &Product) -> anyhow::Result<Vec<GhRelease>> {
+    if p.source == crate::source::Source::Ce {
+        let st = core.ce.read().unwrap();
+        let idx = st.index.as_ref().ok_or_else(|| anyhow!("社群軟體索引尚未載入"))?;
+        let s = idx.find(&p.id).ok_or_else(|| anyhow!("CE 軟體庫中沒有 {}", p.id))?;
+        return Ok(idx.releases(s));
+    }
+    let repo = p.repo.clone().ok_or_else(|| anyhow!("{} 仍在開發中，尚無發布版本", p.name))?;
+    Ok(core.github.releases(&repo, false).await?.releases)
 }
 
 /// Find a specific release (or the channel's latest) together with its asset for this machine.
 pub async fn resolve_release(core: &SharedCore, product_id: &str, tag: Option<&str>) -> anyhow::Result<(Product, GhRelease, SelectedAsset)> {
-    let p = core.product(product_id)?.clone();
-    let repo = p.repo.clone().ok_or_else(|| anyhow!("{} 仍在開發中，尚無發布版本", p.name))?;
-    let rr = core.github.releases(&repo, false).await?;
+    let p = core.product(product_id)?;
+    let all = source_releases(core, &p).await?;
     let channel = core.channel_for(&p);
     let release = match tag {
-        Some(t) => rr.releases.into_iter().find(|r| r.tag_name == t).ok_or_else(|| anyhow!("找不到版本 {t}"))?,
+        Some(t) => all.into_iter().find(|r| r.tag_name == t).ok_or_else(|| anyhow!("找不到版本 {t}"))?,
         None => {
-            let mut rs: Vec<GhRelease> = rr
-                .releases
+            let mut rs: Vec<GhRelease> = all
                 .into_iter()
                 .filter(|r| channel.includes(classify(r)) && select_asset(&p, r, &core.platform).is_some())
                 .collect();
@@ -339,7 +454,7 @@ pub async fn resolve_release(core: &SharedCore, product_id: &str, tag: Option<&s
 }
 
 pub fn launch_current(core: &Core, product_id: &str) -> anyhow::Result<()> {
-    if let Some(bin) = crate::cli_path::binary_name(core.product(product_id)?) {
+    if let Some(bin) = crate::cli_path::binary_name(&core.product(product_id)?) {
         bail!("這是命令列工具，沒有視窗可以開啟：請在終端機執行 {bin}（可先「加入 PATH」）");
     }
     crate::launch::launch(core, product_id, &[], crate::launch::Mode::Detach).map(|_| ())

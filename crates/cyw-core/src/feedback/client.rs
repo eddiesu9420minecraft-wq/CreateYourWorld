@@ -58,14 +58,21 @@ pub struct ApiError {
     pub code: String,
     pub message: String,
     pub retry_after: Option<u64>,
+    /// Detail lines the server attached (`error.reasons`, `error.expected`, `error.software`), shown as given.
+    pub details: Vec<String>,
 }
 
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.retry_after {
-            Some(s) => write!(f, "{}（{}，{} 秒後再試）", self.message, self.code, s),
-            None => write!(f, "{}（{}）", self.message, self.code),
+            Some(s) => write!(f, "{}（{}，{} 秒後再試）", self.message, self.code, s)?,
+            None => write!(f, "{}（{}）", self.message, self.code)?,
         }
+        for d in &self.details {
+            write!(f, "
+· {d}")?;
+        }
+        Ok(())
     }
 }
 impl std::error::Error for ApiError {}
@@ -123,9 +130,17 @@ impl Client {
 
     /// JSON request. `token` is the session for this backend (if signed in).
     pub async fn json(&self, method: Method, path: &str, query: &[(String, String)], body: Option<&Value>, token: Option<&str>) -> Result<(u16, Value)> {
+        self.json_with(method, path, query, body, token, None).await
+    }
+
+    /// JSON request with an optional step-up token (`X-Step-Up`) for publishing and permission changes.
+    pub async fn json_with(&self, method: Method, path: &str, query: &[(String, String)], body: Option<&Value>, token: Option<&str>, step_up: Option<&str>) -> Result<(u16, Value)> {
         let mut req = self.http.request(method, self.url(path, query)?);
         if let Some(t) = token {
             req = req.bearer_auth(t);
+        }
+        if let Some(s) = step_up {
+            req = req.header("X-Step-Up", s);
         }
         if let Some(b) = body {
             req = req.json(b);
@@ -187,14 +202,30 @@ async fn read(resp: reqwest::Response) -> Result<(u16, Value)> {
 fn api_error(status: u16, v: &Value) -> ApiError {
     let code = v["error"]["code"].as_str().unwrap_or("http_error").to_string();
     let message = v["error"]["message"].as_str().map(str::to_string).unwrap_or_else(|| format!("反饋服務回應 HTTP {status}"));
-    ApiError { status, code, message, retry_after: None }
+    let mut details = Vec::new();
+    let e = &v["error"];
+    for r in e["reasons"].as_array().into_iter().flatten().take(50) {
+        if let Some(s) = r.as_str() {
+            details.push(s.chars().take(500).collect());
+        }
+    }
+    if !e["expected"].is_null() {
+        details.push(format!("expected: {}", e["expected"].to_string().chars().take(2000).collect::<String>()));
+    }
+    if let Some(sw) = e["software"].as_array() {
+        details.push(format!("software: {}", sw.iter().filter_map(|s| s.as_str()).take(50).collect::<Vec<_>>().join(", ")));
+    }
+    ApiError { status, code, message, retry_after: None, details }
 }
 
 /// API paths only: `/v1/…`, no traversal, no scheme/authority tricks, no encoded separators.
 pub fn check_path(path: &str) -> Result<()> {
+    // `%` only as the two escapes a board id needs (`%3A` = `:`, `%2F` = `/`); nothing that could encode `.` or `\`
+    let escapes_ok = path.match_indices('%').all(|(i, _)| matches!(path.get(i + 1..i + 3).map(|e| e.to_ascii_uppercase()).as_deref(), Some("3A") | Some("2F")));
     let ok = path.starts_with("/v1/")
         && path.len() <= 200
-        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+        && escapes_ok
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '%'))
         && !path.split('/').any(|seg| seg == ".." || seg == ".")
         && !path.contains("//");
     if !ok {
@@ -239,7 +270,8 @@ mod tests {
         for ok in ["/v1/feedback", "/v1/feedback/abc-123/comments", "/v1/tasks/t_1"] {
             assert!(check_path(ok).is_ok(), "{ok}");
         }
-        for bad in ["/v1/../admin", "/v2/x", "v1/x", "//evil.com/v1/", "/v1/x?y=1", "/v1/%2e%2e/", "/v1/a//b", "https://evil.com/v1/", "/v1/./x"] {
+        assert!(check_path("/v1/boards/ce%3Aalice%2FHello/config").is_ok());
+        for bad in ["/v1/../admin", "/v2/x", "v1/x", "//evil.com/v1/", "/v1/x?y=1", "/v1/%2e%2e/", "/v1/%5c", "/v1/%", "/v1/%3", "/v1/a//b", "https://evil.com/v1/", "/v1/./x"] {
             assert!(check_path(bad).is_err(), "{bad}");
         }
     }

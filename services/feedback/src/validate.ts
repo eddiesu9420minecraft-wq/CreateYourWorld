@@ -134,7 +134,7 @@ export function parseLabels(value: unknown): string[] {
 
 export function parseIntParam(value: string | null, def: number, min: number, max: number, field: string): number {
   if (value === null || value === "") return def;
-  if (!/^\d{1,9}$/.test(value)) throw new ApiError(400, "invalid_body", `${field} must be an integer`);
+  if (!/^\d{1,12}$/.test(value)) throw new ApiError(400, "invalid_body", `${field} must be an integer`);
   const n = Number(value);
   if (n < min || n > max) throw new ApiError(400, "invalid_body", `${field} must be between ${min} and ${max}`);
   return n;

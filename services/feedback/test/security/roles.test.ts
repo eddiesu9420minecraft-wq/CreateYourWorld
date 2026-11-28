@@ -1,11 +1,12 @@
 // Role separation for every privileged endpoint: anon / user / developer / maintainer / agent / cyws.
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { BOOTSTRAP_MAINTAINER, callJson, createFeedback, jsonRes, login, mockGitHub, serviceToken, uniq, type Session } from "../helpers";
+import { BOOTSTRAP_ID, BOOTSTRAP_MAINTAINER, su, callJson, createFeedback, jsonRes, login, mockGitHub, serviceToken, uniq, type Session } from "../helpers";
 
 type Who = "anon" | "user" | "developer" | "maintainer" | "agent" | "cyws";
 const WHO: Who[] = ["anon", "user", "developer", "maintainer", "agent", "cyws"];
 
 let tokens: Record<Who, string | undefined>;
+let stepUps: Record<Who, Record<string, string>>;
 let author: Session;
 let user: Session;
 let dev: Session;
@@ -28,6 +29,7 @@ beforeAll(async () => {
     agent: await serviceToken(maint, "agent"),
     cyws: await serviceToken(maint, "cyws"),
   };
+  stepUps = { anon: {}, user: su(user), developer: su(dev), maintainer: su(maint), agent: {}, cyws: {} };
 });
 
 /** expected: "<status>" or "<status>:<code>" per principal (omitted principals are not checked). */
@@ -158,20 +160,20 @@ describe("feedback endpoints", () => {
 
 describe("admin endpoints: maintainer only", () => {
   it("roles, bans, service tokens", async () => {
-    const target = uniq("t");
-    await check("PUT role", (who) => callJson("PUT", `/v1/admin/roles/${target}`, { token: tokens[who], body: { role: "developer" } }), {
+    const target = (await login("user")).user_id;
+    await check("PUT role", (who) => callJson("PUT", `/v1/admin/roles/${target}`, { token: tokens[who], headers: stepUps[who], body: { role: "developer" } }), {
       ...DENY_ALL_BUT_MAINT,
       maintainer: "200",
     });
-    await check("ban", (who) => callJson("POST", `/v1/admin/bans/${target}`, { token: tokens[who], body: { reason: "x" } }), {
+    await check("ban", (who) => callJson("POST", `/v1/admin/bans/${target}`, { token: tokens[who], headers: stepUps[who], body: { reason: "x" } }), {
       ...DENY_ALL_BUT_MAINT,
       maintainer: "200",
     });
-    await check("unban", (who) => callJson("DELETE", `/v1/admin/bans/${target}`, { token: tokens[who] }), {
+    await check("unban", (who) => callJson("DELETE", `/v1/admin/bans/${target}`, { token: tokens[who], headers: stepUps[who] }), {
       ...DENY_ALL_BUT_MAINT,
       maintainer: "200",
     });
-    await check("create token", (who) => callJson("POST", "/v1/admin/tokens", { token: tokens[who], body: { name: "x", role: "agent" } }), {
+    await check("create token", (who) => callJson("POST", "/v1/admin/tokens", { token: tokens[who], headers: stepUps[who], body: { name: "x", role: "agent" } }), {
       ...DENY_ALL_BUT_MAINT,
       maintainer: "201",
     });
@@ -179,8 +181,8 @@ describe("admin endpoints: maintainer only", () => {
       ...DENY_ALL_BUT_MAINT,
       maintainer: "200",
     });
-    const created = await callJson("POST", "/v1/admin/tokens", { token: maint.token, body: { name: "to-revoke", role: "cyws" } });
-    await check("revoke token", (who) => callJson("DELETE", `/v1/admin/tokens/${created.body.id}`, { token: tokens[who] }), {
+    const created = await callJson("POST", "/v1/admin/tokens", { token: maint.token, headers: su(maint), body: { name: "to-revoke", role: "cyws" } });
+    await check("revoke token", (who) => callJson("DELETE", `/v1/admin/tokens/${created.body.id}`, { token: tokens[who], headers: stepUps[who] }), {
       ...DENY_ALL_BUT_MAINT,
       maintainer: "204",
     });
@@ -195,16 +197,16 @@ describe("admin endpoints: maintainer only", () => {
 
   it("bootstrap maintainers cannot be demoted or banned", async () => {
     const other = await login("maintainer");
-    const r = await callJson("PUT", `/v1/admin/roles/${BOOTSTRAP_MAINTAINER}`, { token: other.token, body: { role: "user" } });
+    const r = await callJson("PUT", `/v1/admin/roles/${BOOTSTRAP_ID}`, { token: other.token, headers: su(other), body: { role: "user" } });
     expect(r.status).toBe(403);
-    const b = await callJson("POST", `/v1/admin/bans/${BOOTSTRAP_MAINTAINER}`, { token: other.token, body: {} });
+    const b = await callJson("POST", `/v1/admin/bans/${BOOTSTRAP_ID}`, { token: other.token, headers: su(other), body: {} });
     expect(b.status).toBe(403);
   });
 
   it("granting developer takes effect immediately", async () => {
     const u = await login("user");
     expect((await callJson("PATCH", `/v1/feedback/1`, { token: u.token, body: { labels: [] } })).status).toBe(403);
-    await callJson("PUT", `/v1/admin/roles/${u.login}`, { token: maint.token, body: { role: "developer" } });
+    await callJson("PUT", `/v1/admin/roles/${u.user_id}`, { token: maint.token, headers: su(maint), body: { role: "developer" } });
     expect((await callJson("GET", "/v1/me", { token: u.token })).body.user.role).toBe("developer");
   });
 });
@@ -221,7 +223,7 @@ describe("tasks", () => {
       maintainer: "201",
     });
     // cyws may create but not assign
-    const cywsAssign = await callJson("POST", `/v1/feedback/${fb.id}/tasks`, { token: tokens.cyws, body: { assignee: dev.login } });
+    const cywsAssign = await callJson("POST", `/v1/feedback/${fb.id}/tasks`, { token: tokens.cyws, body: { assignee: dev.user_id } });
     expect(cywsAssign.status).toBe(403);
     expect(cywsAssign.body.error.code).toBe("agent_forbidden");
 
@@ -239,7 +241,7 @@ describe("tasks", () => {
     const fb = await createFeedback(author);
     const t = await callJson("POST", `/v1/feedback/${fb.id}/tasks`, { token: maint.token, body: { agent_allowed: true } });
     const id = t.body.task.id;
-    await check("assign task", (who) => callJson("PATCH", `/v1/tasks/${id}`, { token: tokens[who], body: { assignee: dev.login } }), {
+    await check("assign task", (who) => callJson("PATCH", `/v1/tasks/${id}`, { token: tokens[who], body: { assignee: dev.user_id } }), {
       anon: "401:unauthenticated",
       user: "403:forbidden",
       developer: "403:forbidden",

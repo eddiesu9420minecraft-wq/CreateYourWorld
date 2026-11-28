@@ -1,21 +1,28 @@
-// Every outbound call to GitHub goes through this module, so tests can replace the fetch function.
-// GITHUB_TOKEN and user tokens never leave this module in a response.
+// GitHub API calls (device flow, /user, issues, comments, repo permissions). All outbound traffic goes through
+// ./outbound so tests can replace it. GITHUB_TOKEN and user tokens never leave this module in a response.
+import { outboundFetch, setOutboundFetch, type FetchFn } from "./outbound";
 import { REPO_RE } from "./validate";
 
-export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
+export type { FetchFn };
 
-let fetchOverride: FetchFn | null = null;
+/** Test hook (phase-1 name): replace the outbound fetch (null restores the global fetch). */
+export const setGitHubFetch = setOutboundFetch;
 
-/** Test hook: replace the outbound fetch (null restores the global fetch). */
-export function setGitHubFetch(fn: FetchFn | null): void {
-  fetchOverride = fn;
-}
+const doFetch = (url: string, init: RequestInit) => outboundFetch(url, init);
 
-function doFetch(url: string, init: RequestInit): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set("User-Agent", "cyw-feedback");
-  const finalInit: RequestInit = { ...init, headers, redirect: "manual" };
-  return fetchOverride ? fetchOverride(url, finalInit) : fetch(url, finalInit);
+/** Permission flags of the token's user on `repo` (GET /repos/:repo), or null when unreadable. */
+export async function repoPermissions(userToken: string, repo: string): Promise<{ admin: boolean; maintain: boolean } | null> {
+  if (!REPO_RE.test(repo)) return null;
+  const res = await doFetch(`https://api.github.com/repos/${repo}`, {
+    method: "GET",
+    headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${userToken}`, "X-GitHub-Api-Version": "2022-11-28" },
+  });
+  if (!res.ok) {
+    await res.body?.cancel();
+    return null;
+  }
+  const j = (await res.json()) as { permissions?: { admin?: boolean; maintain?: boolean } };
+  return { admin: j.permissions?.admin === true, maintain: j.permissions?.maintain === true };
 }
 
 export class GitHubError extends Error {

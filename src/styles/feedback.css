@@ -52,3 +52,34 @@
 .linkish:hover { text-decoration: underline; }
 details > summary { cursor: pointer; }
 @media (max-width: 900px) { .fb-search { width: 100%; } .fb-form-row { grid-template-columns: 1fr; } }
+
+/* Online services: account, legal & privacy, developer center (transform / opacity / colour transitions only). */
+.acct-narrow { max-width: 720px; display: flex; flex-direction: column; gap: 12px; }
+.acct-grid { display: flex; flex-direction: column; gap: 14px; max-width: 860px; }
+.acct-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.acct-card + .acct-card { margin-top: 0; }
+.acct-card-head { margin-bottom: 2px; }
+.acct-card > summary { color: var(--text-2); }
+.acct-row { padding: 10px 0; }
+.acct-human { margin: 0; align-items: center; border-color: rgba(245, 179, 1, 0.45); color: var(--text); }
+.acct-recovery { display: flex; flex-direction: column; gap: 8px; border-color: rgba(245, 179, 1, 0.45); color: var(--text); }
+.acct-codes { margin: 0; font-size: 13px; user-select: all; white-space: pre-wrap; }
+.acct-secret { user-select: all; color: var(--gold-2); }
+.acct-danger { padding: 12px; border-radius: 8px; border: 1px solid rgba(240, 82, 82, 0.35); }
+.acct-chip { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; font: inherit; font-size: 12px; max-width: 180px; transition: border-color 120ms, color 120ms; }
+.acct-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-chip:hover, .acct-chip.active { border-color: var(--gold); color: var(--text); }
+.legal-doc { padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.legal-text { max-height: 220px; margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text); }
+.legal-text.tall { max-height: 420px; }
+.legal-extra { padding-left: 18px; }
+.fb-external { display: flex; flex-direction: column; color: var(--text); }
+.fb-recipient { padding: 10px 12px; border-color: rgba(245, 179, 1, 0.35); }
+.fb-preview-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dev-asset { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.dev-asset-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 10px; }
+.dev-asset-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-2); }
+.dev-asset-grid .span-2 { grid-column: span 2; }
+.dev-assets { display: flex; flex-direction: column; gap: 6px; }
+input[type="radio"] { accent-color: var(--gold); }
+@media (max-width: 900px) { .fb-preview-grid { grid-template-columns: 1fr; } .dev-asset-grid { grid-template-columns: 1fr 1fr; } }

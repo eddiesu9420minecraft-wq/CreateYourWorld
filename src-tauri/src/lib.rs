@@ -1,5 +1,5 @@
 // The core (download, verification, install, update, PATH) is shared with the `cyw` CLI.
-use cyw_core::{downloads, feedback, github, hub, paths, platform, runtime, selfupdate, settings};
+use cyw_core::{account, ce, downloads, feedback, legal, github, hub, paths, platform, runtime, selfupdate, settings, source};
 use cyw_core::host::{App, BoxFuture, Host};
 
 /// Tauri as the core's host: events go to the WebView, tasks run on Tauri's runtime.
@@ -143,6 +143,67 @@ fn app_info(core: State<'_, SharedCore>) -> AppInfo {
 #[tauri::command]
 async fn get_products(core: State<'_, SharedCore>, force: bool) -> Res<Vec<ProductView>> {
     Ok(hub::product_views(&core, force).await)
+}
+
+/// CYW-CE community software from the verified CE index (no GitHub listing; versions are in the signed index).
+#[tauri::command]
+async fn get_ce_products(core: State<'_, SharedCore>) -> Res<Vec<ProductView>> {
+    Ok(hub::ce_views(&core).await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CeStatus {
+    root_configured: bool,
+    loaded: bool,
+    sequence: Option<u64>,
+    packages: usize,
+    error: Option<String>,
+    dropped: Vec<String>,
+}
+
+fn ce_status_of(core: &hub::Core) -> CeStatus {
+    let st = core.ce.read().unwrap();
+    CeStatus {
+        root_configured: pikara_secure::keys::ce_root_pubkey().is_some(),
+        loaded: st.index.is_some(),
+        sequence: st.index.as_ref().map(|i| i.sequence),
+        packages: st.index.as_ref().map(|i| i.software.len()).unwrap_or(0),
+        error: st.error.clone(),
+        dropped: st.dropped.clone(),
+    }
+}
+
+#[tauri::command]
+fn ce_status(core: State<'_, SharedCore>) -> CeStatus {
+    ce_status_of(&core)
+}
+
+/// Fetch and verify the CE index from the CYW API.
+#[tauri::command]
+async fn ce_refresh(core: State<'_, SharedCore>) -> Res<CeStatus> {
+    ce::refresh(&core).await.map_err(|e| format!("{e:#}"))?;
+    Ok(ce_status_of(&core))
+}
+
+/// Switch official / CE mode. Installed software, settings and download jobs are kept; nothing restarts.
+#[tauri::command]
+fn set_mode(app: AppHandle, core: State<'_, SharedCore>, mode: source::Mode) -> Res<Settings> {
+    core.modify_settings(|s| s.mode = mode).map_err(err)?;
+    let s = core.settings.read().unwrap().clone();
+    let _ = app.emit("settings://changed", &s);
+    Ok(s)
+}
+
+/// Settings changed by another process (e.g. `cyw mode ce`) reach the open window without a restart.
+async fn settings_watcher(app: AppHandle, core: SharedCore) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        if core.refresh_settings() {
+            let s = core.settings.read().unwrap().clone();
+            let _ = app.emit("settings://changed", &s);
+        }
+    }
 }
 
 #[tauri::command]
@@ -383,10 +444,130 @@ async fn network_status(core: State<'_, SharedCore>) -> Res<NetworkStatus> {
 }
 
 
-// --------------------------------------------------------------- feedback ----
-// Feedback Center (docs/feedback/API.md). Creating feedback goes only through prepare → preview → submit.
+// ------------------------------------------------------------ online services ----
+// CYW Account + Feedback Center + Developer Center (docs/api/ACCOUNT_CE.md, docs/feedback/API.md).
+// Installing, updating and launching software never go through here: they work without an account and offline.
 
 type SharedFeedback = Arc<feedback::Feedback>;
+
+fn online_err(e: anyhow::Error) -> String {
+    // 429 keeps its Retry-After in the message (ApiError's Display); the UI never retries automatically
+    format!("{e:#}")
+}
+
+#[tauri::command]
+fn account_status(fb: State<'_, SharedFeedback>) -> account::Status {
+    fb.account().status()
+}
+
+/// Human verification (Cloudflare Turnstile) opens in the system browser on the CYW API's own page.
+#[tauri::command]
+async fn account_human_start(app: AppHandle, fb: State<'_, SharedFeedback>, purpose: String) -> Res<String> {
+    let (id, url) = fb.account().human_start(&purpose).await.map_err(online_err)?;
+    app.opener().open_url(url, None::<&str>).map_err(err)?;
+    Ok(id)
+}
+
+#[tauri::command]
+async fn account_human_passed(fb: State<'_, SharedFeedback>, id: String) -> Res<bool> {
+    fb.account().human_passed(&id).await.map_err(online_err)
+}
+
+/// Register. The consents are the exact terms/privacy versions the user ticked (validated against the local manifest).
+#[tauri::command]
+async fn account_register(core: State<'_, SharedCore>, fb: State<'_, SharedFeedback>, email: String, password: String, nickname: String, human_id: String, consents: Vec<legal::ConsentInput>) -> Res<serde_json::Value> {
+    let records = legal::check_inputs(&consents, &["terms", "privacy"], "official").map_err(online_err)?;
+    let v = fb.account().register(&email, &password, &nickname, &human_id, serde_json::to_value(&records).map_err(err)?).await.map_err(online_err)?;
+    legal::record(&core.paths, &records).map_err(online_err)?;
+    Ok(v)
+}
+
+#[tauri::command]
+async fn account_login(app: AppHandle, fb: State<'_, SharedFeedback>, email: String, password: String, human_id: Option<String>) -> Res<account::LoginResult> {
+    let r = fb.account().login(&email, &password, human_id.as_deref()).await.map_err(online_err)?;
+    let _ = app.emit("account://changed", ());
+    Ok(r)
+}
+
+#[tauri::command]
+async fn account_login_2fa(app: AppHandle, fb: State<'_, SharedFeedback>, code: Option<String>, recovery_code: Option<String>) -> Res<serde_json::Value> {
+    let u = fb.account().login_2fa(code.as_deref(), recovery_code.as_deref()).await.map_err(online_err)?;
+    let _ = app.emit("account://changed", ());
+    Ok(u)
+}
+
+/// Local development backend only (http on loopback, `ENVIRONMENT=development`); the backend refuses it otherwise.
+#[tauri::command]
+async fn account_dev_sign_in(app: AppHandle, fb: State<'_, SharedFeedback>, login: String, role: String) -> Res<serde_json::Value> {
+    let local = fb.account().status().base.is_some_and(|b| b.starts_with("http://127.0.0.1") || b.starts_with("http://localhost") || b.starts_with("http://[::1]"));
+    if !local {
+        return Err("開發登入只能用於本機開發用服務".into());
+    }
+    let u = fb.account().dev_sign_in(&login, &role).await.map_err(online_err)?;
+    let _ = app.emit("account://changed", ());
+    Ok(u)
+}
+
+#[tauri::command]
+async fn account_logout(app: AppHandle, fb: State<'_, SharedFeedback>) -> Res<()> {
+    fb.account().logout().await.map_err(online_err)?;
+    let _ = app.emit("account://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn account_refresh_me(fb: State<'_, SharedFeedback>) -> Res<serde_json::Value> {
+    fb.account().refresh_me().await.map_err(online_err)
+}
+
+/// Step-up re-authentication (publishing, reviews, keys, roles, password/2FA, deletion). Password is not kept.
+#[tauri::command]
+async fn account_reauth(fb: State<'_, SharedFeedback>, password: String, code: Option<String>, recovery_code: Option<String>) -> Res<()> {
+    fb.account().reauth(&password, code.as_deref(), recovery_code.as_deref()).await.map_err(online_err)
+}
+
+#[tauri::command]
+fn account_step_up_valid(fb: State<'_, SharedFeedback>) -> bool {
+    fb.account().step_up_valid()
+}
+
+#[tauri::command]
+async fn account_change_password(fb: State<'_, SharedFeedback>, password: String) -> Res<()> {
+    let body = serde_json::json!({ "password": password });
+    fb.account().call(reqwest::Method::POST, "/v1/account/password/change", &[], Some(&body), true).await.map_err(online_err)?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn account_forgot_password(fb: State<'_, SharedFeedback>, email: String, human_id: String) -> Res<()> {
+    let body = serde_json::json!({ "email": email.trim(), "human_id": human_id });
+    fb.account().client().map_err(online_err)?.json(reqwest::Method::POST, "/v1/account/password/forgot", &[], Some(&body), None).await.map_err(online_err)?;
+    Ok(())
+}
+
+/// Export all personal data the server holds into the user's Downloads folder. Returns the file path.
+#[tauri::command]
+async fn account_export(app: AppHandle, fb: State<'_, SharedFeedback>) -> Res<String> {
+    let v = fb.account().call(reqwest::Method::GET, "/v1/account/export", &[], None, false).await.map_err(online_err)?;
+    let dir = dirs_downloads().ok_or("找不到下載資料夾")?;
+    let path = dir.join(format!("cyw-account-export-{}.json", cyw_core::util::now_secs()));
+    std::fs::write(&path, serde_json::to_vec_pretty(&v).map_err(err)?).map_err(err)?;
+    let _ = app.opener().reveal_item_in_dir(&path);
+    Ok(path.to_string_lossy().to_string())
+}
+
+fn dirs_downloads() -> Option<std::path::PathBuf> {
+    // same resolution as the OS (Known Folder / XDG); falls back to the home folder
+    std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| std::path::PathBuf::from(h).join("Downloads")).filter(|p| p.is_dir())
+}
+
+/// Delete the account and personal data (requires a fresh step-up). Local session cleared afterwards.
+#[tauri::command]
+async fn account_delete(app: AppHandle, fb: State<'_, SharedFeedback>) -> Res<serde_json::Value> {
+    let v = fb.account().delete_account().await.map_err(online_err)?;
+    let _ = app.emit("account://changed", ());
+    Ok(v)
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,68 +575,59 @@ struct FeedbackProduct {
     id: String,
     name: String,
     installed: Option<String>,
+    origin: source::Source,
 }
 
+/// Software that can be reported on in the given mode: official mode → Pikara software + CYW; CE mode → CE software.
 #[tauri::command]
-fn feedback_status(fb: State<'_, SharedFeedback>) -> feedback::Status {
-    fb.status()
-}
-
-#[tauri::command]
-fn feedback_products(core: State<'_, SharedCore>) -> Vec<FeedbackProduct> {
-    let mut v = vec![FeedbackProduct { id: feedback::SELF_PRODUCT.into(), name: "Create Your World".into(), installed: Some(cyw_core::VERSION.into()) }];
-    v.extend(core.catalog.iter().map(|p| FeedbackProduct { id: p.id.clone(), name: p.name.clone(), installed: core.installed_app(&p.id).map(|a| a.current) }));
+fn feedback_products(core: State<'_, SharedCore>, mode: Option<source::Mode>) -> Vec<FeedbackProduct> {
+    let mode = mode.unwrap_or(core.settings.read().unwrap().mode);
+    let mut v = vec![];
+    if mode == source::Mode::Official {
+        v.push(FeedbackProduct { id: feedback::SELF_PRODUCT.into(), name: "Create Your World".into(), installed: Some(cyw_core::VERSION.into()), origin: source::Source::Official });
+        v.extend(core.catalog.iter().map(|p| FeedbackProduct { id: p.id.clone(), name: p.name.clone(), installed: core.installed_app(&p.id).map(|a| a.current), origin: source::Source::Official }));
+    } else if let Some(i) = core.ce.read().unwrap().index.as_ref() {
+        v.extend(i.software.iter().map(|s| FeedbackProduct { id: s.id.clone(), name: s.name.clone(), installed: core.installed_app(&s.id).map(|a| a.current), origin: source::Source::Ce }));
+    }
     v
 }
 
-/// GitHub device flow: returns the code to show; opens GitHub's device page in the browser.
-#[tauri::command]
-async fn feedback_sign_in_start(app: AppHandle, fb: State<'_, SharedFeedback>) -> Res<feedback::DeviceStart> {
-    let d = fb.device_start().await.map_err(|e| format!("{e:#}"))?;
-    let _ = app.opener().open_url(d.verification_uri.clone(), None::<&str>);
-    Ok(d)
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+enum RecipientView {
+    Cyw { recipient: feedback::Recipient },
+    External { mode: String, url: Option<String> },
 }
 
+/// Who would receive a report about `product` — or the author's own tracker (then nothing is sent through CYW).
 #[tauri::command]
-async fn feedback_sign_in_poll(app: AppHandle, fb: State<'_, SharedFeedback>) -> Res<Option<serde_json::Value>> {
-    let r = fb.device_poll().await.map_err(|e| format!("{e:#}"))?;
-    if r.is_some() {
-        let _ = app.emit("feedback://session", ());
-    }
-    Ok(r)
+async fn feedback_recipient(fb: State<'_, SharedFeedback>, product: String) -> Res<RecipientView> {
+    Ok(match fb.recipient(&product).await.map_err(online_err)? {
+        Ok(r) => RecipientView::Cyw { recipient: r },
+        Err(x) => RecipientView::External { mode: x.mode, url: x.url },
+    })
 }
 
-/// Local development backend only (http://127.0.0.1, `ENVIRONMENT=development`); the backend refuses it otherwise.
+/// Redact + build the exact upload for the preview, including its recipient (fetched here, not taken from the UI).
 #[tauri::command]
-async fn feedback_dev_sign_in(app: AppHandle, fb: State<'_, SharedFeedback>, login: String, role: String) -> Res<serde_json::Value> {
-    let local = fb.status().base.is_some_and(|b| b.starts_with("http://127.0.0.1") || b.starts_with("http://localhost") || b.starts_with("http://[::1]"));
-    if !local {
-        return Err("開發登入只能用於本機反饋服務".into());
-    }
-    let u = fb.dev_sign_in(&login, &role).await.map_err(|e| format!("{e:#}"))?;
-    let _ = app.emit("feedback://session", ());
-    Ok(u)
-}
-
-#[tauri::command]
-async fn feedback_sign_out(app: AppHandle, fb: State<'_, SharedFeedback>) -> Res<()> {
-    fb.sign_out().await.map_err(err)?;
-    let _ = app.emit("feedback://session", ());
-    Ok(())
-}
-
-/// Redact + build the exact upload for the preview. Nothing is sent.
-#[tauri::command]
-fn feedback_prepare(core: State<'_, SharedCore>, fb: State<'_, SharedFeedback>, draft: feedback::Draft) -> Res<feedback::Preview> {
+async fn feedback_prepare(core: State<'_, SharedCore>, fb: State<'_, SharedFeedback>, draft: feedback::Draft) -> Res<feedback::Preview> {
+    let recipient = if fb.account().client().is_ok() {
+        match fb.recipient(&draft.product).await.map_err(online_err)? {
+            Ok(r) => Some(r),
+            Err(x) => return Err(format!("此軟體不使用 CYW 反饋中心，請到作者的官方管道回報：{}", x.url.unwrap_or_else(|| "（作者未提供網址）".into()))),
+        }
+    } else {
+        None
+    };
     let env = feedback::environment(&core, &draft.product);
     let diag = draft.include_diagnostics.then(|| feedback::diagnostics(&core));
-    fb.prepare(&draft, &feedback::products(&core), env, diag).map_err(|e| format!("{e:#}"))
+    fb.prepare(&draft, &feedback::products(&core), env, diag, recipient).map_err(online_err)
 }
 
 /// Upload what the user confirmed (must be the previewed payload, identified by its SHA-256).
 #[tauri::command]
 async fn feedback_submit(fb: State<'_, SharedFeedback>, preview_id: String, confirmed_sha256: String) -> Res<feedback::SubmitResult> {
-    fb.submit(&preview_id, &confirmed_sha256).await.map_err(|e| format!("{e:#}"))
+    fb.submit(&preview_id, &confirmed_sha256).await.map_err(online_err)
 }
 
 #[tauri::command]
@@ -463,9 +635,20 @@ fn feedback_discard(fb: State<'_, SharedFeedback>, preview_id: String) {
     fb.discard(&preview_id)
 }
 
+/// Generic online-service call (feedback, developer center, reviews, admin). The server decides every permission.
 #[tauri::command]
-async fn feedback_api(fb: State<'_, SharedFeedback>, method: String, path: String, query: Option<std::collections::BTreeMap<String, String>>, body: Option<serde_json::Value>) -> Res<serde_json::Value> {
-    fb.api(&method, &path, &query.unwrap_or_default(), body).await.map_err(|e| format!("{e:#}"))
+async fn feedback_api(fb: State<'_, SharedFeedback>, method: String, path: String, query: Option<std::collections::BTreeMap<String, String>>, body: Option<serde_json::Value>, step_up: Option<bool>) -> Res<serde_json::Value> {
+    fb.api(&method, &path, &query.unwrap_or_default(), body, step_up.unwrap_or(false)).await.map_err(online_err)
+}
+
+/// Open an external tracker or GitHub page in the browser: https only, never a CYW-internal action.
+#[tauri::command]
+fn open_external_link(app: AppHandle, url: String) -> Res<()> {
+    let u = reqwest::Url::parse(&url).map_err(|_| "網址無效")?;
+    if u.scheme() != "https" || u.username() != "" || u.password().is_some() {
+        return Err("只允許開啟 https 網址".into());
+    }
+    app.opener().open_url(u.to_string(), None::<&str>).map_err(err)
 }
 
 #[derive(Serialize)]
@@ -481,7 +664,7 @@ async fn feedback_attachment(fb: State<'_, SharedFeedback>, id: String) -> Res<A
     if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         return Err("無效的附件 id".into());
     }
-    let (ct, bytes) = fb.attachment(&id).await.map_err(|e| format!("{e:#}"))?;
+    let (ct, bytes) = fb.attachment(&id).await.map_err(online_err)?;
     // only types the backend accepts are handed to the WebView
     let ct = match ct.split(';').next().unwrap_or_default().trim() {
         t @ ("image/png" | "image/jpeg" | "image/webp") => t.to_string(),
@@ -496,7 +679,7 @@ async fn feedback_notifier(app: AppHandle, fb: SharedFeedback) {
     loop {
         if fb.signed_in() {
             let q = [("unread".to_string(), "1".to_string())].into_iter().collect();
-            if let Ok(v) = fb.api("GET", "/v1/notifications", &q, None).await {
+            if let Ok(v) = fb.api("GET", "/v1/notifications", &q, None, false).await {
                 let _ = app.emit("feedback://notifications", v);
             }
         }
@@ -504,6 +687,83 @@ async fn feedback_notifier(app: AppHandle, fb: SharedFeedback) {
     }
 }
 
+
+// ------------------------------------------------------------ legal & privacy ----
+
+#[tauri::command]
+fn legal_docs(core: State<'_, SharedCore>, language: String) -> Vec<legal::Doc> {
+    legal::current(&core.paths, &language)
+}
+
+/// Every version known (bundled + verified remote), for the history view.
+#[tauri::command]
+fn legal_history(core: State<'_, SharedCore>) -> Vec<legal::Doc> {
+    legal::all_docs(&core.paths)
+}
+
+#[tauri::command]
+fn legal_missing(core: State<'_, SharedCore>, required: Vec<String>, language: String) -> Vec<legal::Doc> {
+    let req: Vec<&str> = required.iter().map(String::as_str).collect();
+    legal::missing(&core.paths, &req, &language)
+}
+
+/// Record consent after the user ticked each document's checkbox in the app (never from the CLI or an agent flag).
+/// For a signed-in account the same records are also sent to the server.
+#[tauri::command]
+async fn legal_accept(core: State<'_, SharedCore>, fb: State<'_, SharedFeedback>, inputs: Vec<legal::ConsentInput>, required: Vec<String>, scope: String) -> Res<Vec<legal::ConsentRecord>> {
+    let req: Vec<&str> = required.iter().map(String::as_str).collect();
+    let known = legal::all_docs(&core.paths);
+    let recs = legal::check_inputs_in(&known, &inputs, &req, &scope).map_err(online_err)?;
+    legal::record(&core.paths, &recs).map_err(online_err)?;
+    if fb.account().signed_in() {
+        for r in &recs {
+            let body = serde_json::json!({ "doc": r.doc, "version": r.version, "sha256": r.sha256, "scope": r.scope, "language": r.language });
+            let _ = fb.account().call(reqwest::Method::POST, "/v1/account/consents", &[], Some(&body), false).await;
+        }
+    }
+    Ok(recs)
+}
+
+#[tauri::command]
+fn legal_consents(core: State<'_, SharedCore>) -> Vec<legal::ConsentRecord> {
+    legal::consents(&core.paths)
+}
+
+#[tauri::command]
+fn legal_withdraw(core: State<'_, SharedCore>, doc: String) -> Res<usize> {
+    legal::withdraw(&core.paths, &doc).map_err(online_err)
+}
+
+/// What CYW actually collects (docs/privacy/DATA_INVENTORY.md, compiled in).
+#[tauri::command]
+fn legal_inventory() -> &'static str {
+    legal::DATA_INVENTORY
+}
+
+/// Check the CYW API for signed updates of the documents (official → Pikara key, CE → CE root key).
+#[tauri::command]
+async fn legal_check_updates(core: State<'_, SharedCore>, fb: State<'_, SharedFeedback>, scope: String) -> Res<usize> {
+    let c = fb.account().client().map_err(online_err)?;
+    let (_, v) = c.json(reqwest::Method::GET, "/v1/legal/manifest", &[("scope".into(), scope.clone())], None, None).await.map_err(online_err)?;
+    let manifest = v["manifest"].as_str().ok_or("條款清單格式錯誤")?.to_string();
+    let signature = v["signature"].as_str().unwrap_or_default().to_string();
+    let parsed: serde_json::Value = serde_json::from_str(&manifest).map_err(err)?;
+    let known = legal::all_docs(&core.paths);
+    let mut fetched = vec![];
+    for d in parsed["docs"].as_array().into_iter().flatten() {
+        let (doc, lang, ver) = (d["doc"].as_str().unwrap_or_default(), d["language"].as_str().unwrap_or_default(), d["version"].as_str().unwrap_or_default());
+        if known.iter().any(|k| k.doc == doc && k.language == lang && k.version == ver) {
+            continue;
+        }
+        let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+        if !(ok(doc) && ok(lang) && ok(ver)) {
+            return Err("條款清單含有無效的項目".into());
+        }
+        let (_, t) = c.json(reqwest::Method::GET, &format!("/v1/legal/docs/{doc}/{lang}/{ver}"), &[], None, None).await.map_err(online_err)?;
+        fetched.push((doc.to_string(), lang.to_string(), ver.to_string(), t["text"].as_str().unwrap_or_default().to_string()));
+    }
+    legal::accept_remote(&core.paths, &scope, &manifest, &signature, &fetched).map_err(online_err)
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -514,9 +774,11 @@ pub fn run() {
             let paths = paths::Paths::resolve()?;
             let core: SharedCore = Arc::new(Core::new(paths)?);
             app.manage(core.clone());
-            let fb: SharedFeedback = Arc::new(feedback::Feedback::new(&core.paths.data, feedback::client::configured_base(), core.resolver.clone()));
+            let acct = Arc::new(account::Account::new(feedback::client::configured_base(), core.resolver.clone()));
+            let fb: SharedFeedback = Arc::new(feedback::Feedback::new(acct));
             app.manage(fb.clone());
             tauri::async_runtime::spawn(feedback_notifier(handle.clone(), fb));
+            tauri::async_runtime::spawn(settings_watcher(handle.clone(), core.clone()));
             tauri::async_runtime::spawn(initialize(handle, core));
             Ok(())
         })
@@ -547,12 +809,36 @@ pub fn run() {
             download_self_update,
             apply_self_update,
             network_status,
-            feedback_status,
+            get_ce_products,
+            ce_status,
+            ce_refresh,
+            set_mode,
+            account_status,
+            account_human_start,
+            account_human_passed,
+            account_register,
+            account_login,
+            account_login_2fa,
+            account_dev_sign_in,
+            account_logout,
+            account_refresh_me,
+            account_reauth,
+            account_step_up_valid,
+            account_change_password,
+            account_forgot_password,
+            account_export,
+            account_delete,
             feedback_products,
-            feedback_sign_in_start,
-            feedback_sign_in_poll,
-            feedback_dev_sign_in,
-            feedback_sign_out,
+            feedback_recipient,
+            open_external_link,
+            legal_docs,
+            legal_history,
+            legal_missing,
+            legal_accept,
+            legal_consents,
+            legal_withdraw,
+            legal_inventory,
+            legal_check_updates,
             feedback_prepare,
             feedback_submit,
             feedback_discard,

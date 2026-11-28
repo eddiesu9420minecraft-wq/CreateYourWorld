@@ -1,5 +1,6 @@
-// Feedback, votes, comments, subscriptions and attachments.
-import { atLeast, isDevPlus, requireSession, requireWriter } from "../auth";
+// Feedback, votes, comments, subscriptions and attachments — on boards (official / CE software).
+// Writes need an account session with a verified email (requireWriter).
+import { requireSession, requireWriter, type Principal } from "../auth";
 import {
   ATTACHMENT_TYPES,
   MAX_ATTACHMENTS,
@@ -8,17 +9,21 @@ import {
   decodeUtf8Log,
   sanitizeFilename,
 } from "../attachments-check";
+import { audit } from "../audit";
+import { boardAccess, boardConfig, isCeBoard } from "../boards";
 import { sha256Hex } from "../crypto";
 import { products } from "../env";
 import * as gh from "../github";
 import { ApiError, json, noContent, readBodyLimited, readJson } from "../http";
 import {
   applyStatus,
+  canSeeFeedback,
   canSeePrivate,
   eventStmt,
-  findUserByLogin,
+  findUserById,
   fullFeedback,
   getFeedback,
+  getVisibleFeedback,
   loadUsers,
   neutralizeForGitHub,
   notificationTitle,
@@ -37,7 +42,7 @@ import {
   STATUSES,
   charLength,
   countLinks,
-
+  isEnum,
   normalizeForDuplicate,
   normalizeText,
   optionalString,
@@ -45,7 +50,6 @@ import {
   parseIntParam,
   parseLabels,
   requireEnum,
-  requireLogin,
   requireString,
   type Status,
 } from "../validate";
@@ -53,6 +57,12 @@ import { canTransition } from "../transitions";
 
 const MAX_LINKS = 5;
 const NEW_ACCOUNT_AGE = 7 * 86400;
+
+async function requireBoardStaff(c: Ctx, p: Principal, fb: FeedbackRow) {
+  const u = requireWriter(p);
+  if (!(await boardAccess(c.env, u, fb.board)).staff) throw new ApiError(403, "forbidden", "Only this board's staff can do this");
+  return u;
+}
 
 // ---- create -------------------------------------------------------------------------------------
 
@@ -66,6 +76,40 @@ export async function createFeedback(c: Ctx) {
     throw new ApiError(400, "invalid_body", "Invalid submission");
   }
 
+  // board + product
+  const board = body.board === undefined || body.board === null ? "official" : body.board;
+  if (typeof board !== "string" || board.length > 120) throw new ApiError(400, "invalid_body", "board must be official or a CE software id");
+  let product: string;
+  let subcategory: string | null = null;
+  let category: string;
+  if (board === "official") {
+    // official boards accept only official products
+    const catalog = products(c.env);
+    if (typeof body.product !== "string" || !Object.hasOwn(catalog, body.product)) throw new ApiError(400, "invalid_body", "Unknown product");
+    product = body.product;
+    category = requireEnum(body.category, CATEGORIES, "category");
+  } else {
+    if (!isCeBoard(board)) throw new ApiError(400, "invalid_body", "board must be official or a CE software id");
+    const { config, software } = await boardConfig(c.env, board);
+    if (config.mode !== "cyw") {
+      throw new ApiError(409, "external_tracker", "This software uses an external tracker", {}, { url: config.url });
+    }
+    product = software!.id;
+    if (body.product !== undefined && body.product !== product) throw new ApiError(400, "invalid_body", "product must be the board's software id");
+    const ids = config.categories.map((x) => x.id);
+    if (typeof body.category !== "string" || !ids.includes(body.category)) {
+      throw new ApiError(400, "invalid_body", `category must be one of: ${ids.join(", ")}`);
+    }
+    if ((CATEGORIES as readonly string[]).includes(body.category)) category = body.category;
+    else {
+      category = "general";
+      subcategory = body.category;
+    }
+  }
+  const boardId = board === "official" ? "official" : product;
+  const visibility = body.visibility === undefined || body.visibility === null ? "public" : body.visibility;
+  if (visibility !== "public" && visibility !== "security") throw new ApiError(400, "invalid_body", "visibility must be public or security");
+
   const consent = body.consent;
   if (typeof consent !== "object" || consent === null || Array.isArray(consent)) {
     throw new ApiError(400, "consent_required", "consent is required");
@@ -77,12 +121,6 @@ export async function createFeedback(c: Ctx) {
   }
   const envConsent = cons.environment === true;
 
-  const catalog = products(c.env);
-  const product = body.product;
-  if (typeof product !== "string" || !Object.hasOwn(catalog, product)) {
-    throw new ApiError(400, "invalid_body", "Unknown product");
-  }
-  const category = requireEnum(body.category, CATEGORIES, "category");
   const rawTitle = requireString(body, "title", 5, 120);
   const rawBody = requireString(body, "body", 10, 8000, { multiline: true });
 
@@ -122,7 +160,7 @@ export async function createFeedback(c: Ctx) {
     .first<{ id: string }>();
   if (dup) throw new ApiError(409, "duplicate", "You already sent this feedback in the last 24 hours");
 
-  // GitHub accounts younger than 7 days: 1 feedback per day.
+  // linked GitHub accounts younger than 7 days: 1 feedback per day
   if (p.user.github_created_at > 0 && p.user.github_created_at > t - NEW_ACCOUNT_AGE) {
     const recent = await c.env.DB.prepare(
       "SELECT MIN(created_at) AS first, COUNT(*) AS n FROM feedback WHERE author_id = ? AND created_at > ?",
@@ -146,10 +184,25 @@ export async function createFeedback(c: Ctx) {
   });
   await c.env.DB.batch([
     c.env.DB.prepare(
-      `INSERT INTO feedback (id, number, product, category, title, body, body_hash, environment, consent, author_id,
-                             status, labels, created_at, updated_at)
-       SELECT ?, COALESCE(MAX(number), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '[]', ?, ? FROM feedback`,
-    ).bind(id, product, category, title, text, bodyHash, environment ? JSON.stringify(environment) : null, consentJson, p.user.id, t, t),
+      `INSERT INTO feedback (id, number, product, category, subcategory, title, body, body_hash, environment, consent, author_id,
+                             status, labels, board, visibility, created_at, updated_at)
+       SELECT ?, COALESCE(MAX(number), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '[]', ?, ?, ?, ? FROM feedback`,
+    ).bind(
+      id,
+      product,
+      category,
+      subcategory,
+      title,
+      text,
+      bodyHash,
+      environment ? JSON.stringify(environment) : null,
+      consentJson,
+      p.user.id,
+      boardId,
+      visibility,
+      t,
+      t,
+    ),
     subscribeStmt(c.env, id, p.user.id),
   ]);
   const fb = await getFeedback(c.env, id);
@@ -163,6 +216,23 @@ export async function listFeedback(c: Ctx) {
   const where: string[] = [];
   const args: (string | number)[] = [];
 
+  // visibility: public, or own, or a board this principal administers
+  const p = c.principal;
+  if (p.kind === "user") {
+    where.push(
+      `(visibility = 'public' OR author_id = ? OR (board = 'official' AND ? = 1)
+        OR (board LIKE 'ce:%' AND (? = 1 OR board IN (SELECT software_id FROM ce_members WHERE user_id = ? AND role IN ('owner', 'maintainer')))))`,
+    );
+    args.push(p.user.id, p.roles.has("official_maintainer") ? 1 : 0, p.roles.has("ce_admin") ? 1 : 0, p.user.id);
+  } else {
+    where.push("visibility = 'public'");
+  }
+
+  const board = q.get("board");
+  if (board) {
+    where.push("board = ?");
+    args.push(board);
+  }
   const text = q.get("q");
   if (text !== null && text !== "") {
     const s = normalizeText(text);
@@ -180,8 +250,14 @@ export async function listFeedback(c: Ctx) {
   }
   const category = q.get("category");
   if (category) {
-    where.push("category = ?");
-    args.push(requireEnum(category, CATEGORIES, "category"));
+    if ((CATEGORIES as readonly string[]).includes(category)) {
+      where.push("(category = ? AND subcategory IS NULL)");
+      args.push(category);
+    } else {
+      if (category.length > 32) throw new ApiError(400, "invalid_body", "bad category");
+      where.push("subcategory = ?");
+      args.push(category);
+    }
   }
   const status = q.get("status");
   if (status) {
@@ -192,9 +268,15 @@ export async function listFeedback(c: Ctx) {
     }
   }
   if (q.get("mine") === "1") {
-    const p = requireSession(c.principal);
+    const u = requireSession(c.principal);
     where.push("author_id = ?");
-    args.push(p.user.id);
+    args.push(u.user.id);
+  }
+  const vis = q.get("visibility");
+  if (vis) {
+    if (vis !== "public" && vis !== "security") throw new ApiError(400, "invalid_body", "visibility must be public or security");
+    where.push("visibility = ?");
+    args.push(vis);
   }
   const sort = q.get("sort") ?? "new";
   const orderBy =
@@ -239,15 +321,15 @@ export async function listFeedback(c: Ctx) {
 }
 
 export async function getOne(c: Ctx) {
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   return json({ feedback: await fullFeedback(c.env, c.principal, fb) });
 }
 
 // ---- update / close -----------------------------------------------------------------------------
 
 export async function patchFeedback(c: Ctx) {
-  const p = requireWriter(c.principal, "developer");
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
+  const p = await requireBoardStaff(c, c.principal, fb);
   const body = await readJson(c.request);
   const stmts: D1PreparedStatement[] = [];
   const t = now();
@@ -268,22 +350,25 @@ export async function patchFeedback(c: Ctx) {
 
   if (body.assignee !== undefined) {
     let assigneeId: string | null = null;
-    let assigneeLogin: string | null = null;
+    let assigneeName: string | null = null;
     if (body.assignee !== null) {
-      const login = requireLogin(body.assignee, "assignee");
-      const u = await findUserByLogin(c.env, login);
-      if (!u) throw new ApiError(400, "invalid_body", "assignee is not a known user");
-      const users = await loadUsers(c.env, [u.id]);
-      if (!atLeast((users.get(u.id)?.role ?? "user") as "user", "developer")) {
-        throw new ApiError(400, "invalid_body", "assignee must be a developer or maintainer");
-      }
+      if (typeof body.assignee !== "string") throw new ApiError(400, "invalid_body", "assignee must be a user_id");
+      const u = await findUserById(c.env, body.assignee);
+      if (!u || u.deleted_at) throw new ApiError(400, "invalid_body", "assignee is not a known user");
+      const view = (await loadUsers(c.env, [u.id])).get(u.id)!;
+      const target = await import("../auth").then((m) => m.rolesOf(c.env, u.id));
+      const staff =
+        fb.board === "official"
+          ? target.has("official_staff") || target.has("official_maintainer")
+          : (await c.env.DB.prepare("SELECT 1 AS x FROM ce_members WHERE software_id = ? AND user_id = ?").bind(fb.board, u.id).first()) !== null;
+      if (!staff) throw new ApiError(400, "invalid_body", "assignee must be staff of this board");
       assigneeId = u.id;
-      assigneeLogin = u.login;
+      assigneeName = view.nickname;
     }
     if (assigneeId !== fb.assignee_id) {
-      const old = fb.assignee_id ? (await loadUsers(c.env, [fb.assignee_id])).get(fb.assignee_id)?.login ?? null : null;
+      const old = fb.assignee_id ? ((await loadUsers(c.env, [fb.assignee_id])).get(fb.assignee_id)?.nickname ?? null) : null;
       stmts.push(c.env.DB.prepare("UPDATE feedback SET assignee_id = ?, updated_at = ? WHERE id = ?").bind(assigneeId, t, fb.id));
-      stmts.push(eventStmt(c.env, fb.id, "assign", p.user.id, old, assigneeLogin, null));
+      stmts.push(eventStmt(c.env, fb.id, "assign", p.user.id, old, assigneeName, null));
     }
   }
 
@@ -299,7 +384,7 @@ export async function patchFeedback(c: Ctx) {
     }
     let target: FeedbackRow;
     try {
-      target = await getFeedback(c.env, String(body.duplicate_of));
+      target = await getVisibleFeedback(c.env, c.principal, String(body.duplicate_of));
     } catch {
       throw new ApiError(400, "invalid_body", "duplicate_of is not a known feedback");
     }
@@ -323,13 +408,13 @@ export async function patchFeedback(c: Ctx) {
 
 export async function closeFeedback(c: Ctx) {
   const p = requireWriter(c.principal);
-  const fb = await getFeedback(c.env, c.params.id);
-  const dev = isDevPlus(p);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
+  const staff = (await boardAccess(c.env, p, fb.board)).staff;
   const isAuthor = fb.author_id === p.user.id;
-  if (!dev && !isAuthor) throw new ApiError(403, "forbidden", "Only the author or a developer can close this");
+  if (!staff && !isAuthor) throw new ApiError(403, "forbidden", "Only the author or the board's staff can close this");
   const body = await readJson(c.request);
   const resolution = requireEnum(body.resolution, RESOLUTIONS, "resolution");
-  if (!dev && resolution !== "completed") {
+  if (!staff && resolution !== "completed") {
     throw new ApiError(403, "forbidden", "Authors can only close with resolution completed");
   }
   const noteRaw = optionalString(body, "note", 1000, { multiline: true });
@@ -353,7 +438,7 @@ async function recountVotes(c: Ctx, fbId: string): Promise<number> {
 
 export async function vote(c: Ctx) {
   const p = requireWriter(c.principal);
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   await c.env.DB.batch([
     c.env.DB.prepare("INSERT OR IGNORE INTO votes (feedback_id, user_id, created_at) VALUES (?, ?, ?)").bind(fb.id, p.user.id, now()),
     subscribeStmt(c.env, fb.id, p.user.id),
@@ -363,7 +448,7 @@ export async function vote(c: Ctx) {
 
 export async function unvote(c: Ctx) {
   const p = requireWriter(c.principal);
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   await c.env.DB.prepare("DELETE FROM votes WHERE feedback_id = ? AND user_id = ?").bind(fb.id, p.user.id).run();
   return json({ votes: await recountVotes(c, fb.id), my_vote: false });
 }
@@ -382,7 +467,7 @@ interface CommentRow {
   created_at: number;
 }
 
-function commentView(r: CommentRow, users: Map<string, { login: string; role: string; avatar_url: string | null }>, showHidden: boolean) {
+function commentView(r: CommentRow, users: Map<string, unknown>, showHidden: boolean) {
   return {
     id: r.id,
     author: r.author_id ? (users.get(r.author_id) ?? null) : null,
@@ -396,25 +481,27 @@ function commentView(r: CommentRow, users: Map<string, { login: string; role: st
 }
 
 export async function listComments(c: Ctx) {
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   const rows = await c.env.DB.prepare("SELECT * FROM comments WHERE feedback_id = ? ORDER BY created_at, rowid LIMIT 1000")
     .bind(fb.id)
     .all<CommentRow>();
   const users = await loadUsers(c.env, rows.results.map((r) => r.author_id));
-  const isMaintainer = c.principal.kind === "user" && c.principal.role === "maintainer";
-  return json({ items: rows.results.map((r) => commentView(r, users, isMaintainer)) });
+  const moderator = (await boardAccess(c.env, c.principal, fb.board)).admin;
+  return json({ items: rows.results.map((r) => commentView(r, users, moderator)) });
 }
 
 export async function createComment(c: Ctx) {
   const p = requireWriter(c.principal);
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   const body = await readJson(c.request);
   const raw = requireString(body, "body", 1, 4000, { multiline: true });
   if (body.official !== undefined && typeof body.official !== "boolean") {
     throw new ApiError(400, "invalid_body", "official must be a boolean");
   }
   const official = body.official === true;
-  if (official && !isDevPlus(p)) throw new ApiError(403, "forbidden", "Official replies require developer");
+  if (official && !(await boardAccess(c.env, p, fb.board)).staff) {
+    throw new ApiError(403, "forbidden", "Official replies require this board's staff");
+  }
   const text = redact(raw).text;
   const id = crypto.randomUUID();
   const t = now();
@@ -425,18 +512,19 @@ export async function createComment(c: Ctx) {
     c.env.DB.prepare("UPDATE feedback SET comments = comments + 1, updated_at = ? WHERE id = ?").bind(t, fb.id),
     subscribeStmt(c.env, fb.id, p.user.id),
   ]);
+  const nick = p.user.nickname ?? p.user.login;
   if (official) {
     const preview = [...text].slice(0, 200).join("");
-    await notifySubscribers(c.env, fb.id, p.user.id, "reply", notificationTitle(fb), `${p.user.login} 官方回覆：${preview}`);
+    await notifySubscribers(c.env, fb.id, p.user.id, "reply", notificationTitle(fb), `${nick} 官方回覆：${preview}`);
   }
-  // Mirror to the linked GitHub issue.
-  if (fb.github_number !== null && fb.github_repo && c.env.GITHUB_TOKEN) {
+  // Mirror to the linked GitHub issue (official board only).
+  if (fb.github_number !== null && fb.github_repo && c.env.GITHUB_TOKEN && fb.visibility === "public") {
     try {
       const r = await gh.createIssueComment(
         c.env.GITHUB_TOKEN,
         fb.github_repo,
         fb.github_number,
-        `**${p.user.login}** (CYW): ${neutralizeForGitHub(text)}\n\n<!-- cyw-comment:${id} -->`,
+        `**${neutralizeForGitHub(nick)}** (CYW): ${neutralizeForGitHub(text)}\n\n<!-- cyw-comment:${id} -->`,
       );
       await c.env.DB.prepare("UPDATE comments SET github_comment_id = ? WHERE id = ?").bind(r.id, id).run();
     } catch (e) {
@@ -449,9 +537,14 @@ export async function createComment(c: Ctx) {
 }
 
 export async function hideComment(c: Ctx) {
-  requireWriter(c.principal, "maintainer");
-  const r = await c.env.DB.prepare("UPDATE comments SET hidden = 1 WHERE id = ?").bind(c.params.id).run();
-  if (!r.meta.changes) throw new ApiError(404, "not_found", "Comment not found");
+  const p = requireWriter(c.principal);
+  const row = await c.env.DB.prepare("SELECT c.id, f.board FROM comments c JOIN feedback f ON f.id = c.feedback_id WHERE c.id = ?")
+    .bind(c.params.id)
+    .first<{ id: string; board: string }>();
+  if (!row) throw new ApiError(404, "not_found", "Comment not found");
+  if (!(await boardAccess(c.env, p, row.board)).admin) throw new ApiError(403, "forbidden", "Requires role maintainer of this board");
+  await c.env.DB.prepare("UPDATE comments SET hidden = 1 WHERE id = ?").bind(row.id).run();
+  await audit(c.env, p.user.id, "moderation.comment.hide", row.id, { board: row.board });
   return noContent();
 }
 
@@ -459,14 +552,14 @@ export async function hideComment(c: Ctx) {
 
 export async function subscribe(c: Ctx) {
   const p = requireWriter(c.principal);
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   await subscribeStmt(c.env, fb.id, p.user.id).run();
   return json({ subscribed: true });
 }
 
 export async function unsubscribe(c: Ctx) {
   const p = requireWriter(c.principal);
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   await c.env.DB.prepare("DELETE FROM subscriptions WHERE feedback_id = ? AND user_id = ?").bind(fb.id, p.user.id).run();
   return json({ subscribed: false });
 }
@@ -475,7 +568,7 @@ export async function unsubscribe(c: Ctx) {
 
 export async function uploadAttachment(c: Ctx) {
   const p = requireWriter(c.principal);
-  const fb = await getFeedback(c.env, c.params.id);
+  const fb = await getVisibleFeedback(c.env, c.principal, c.params.id);
   if (fb.author_id !== p.user.id) throw new ApiError(403, "forbidden", "Only the author can attach files");
   if (fb.status === "closed") throw new ApiError(403, "forbidden", "Feedback is closed");
 
@@ -528,13 +621,14 @@ function contentDisposition(filename: string): string {
 export async function downloadAttachment(c: Ctx) {
   const p = requireSession(c.principal);
   const row = await c.env.DB.prepare(
-    "SELECT a.*, f.author_id FROM attachments a JOIN feedback f ON f.id = a.feedback_id WHERE a.id = ?",
+    "SELECT a.*, f.author_id, f.board, f.visibility FROM attachments a JOIN feedback f ON f.id = a.feedback_id WHERE a.id = ?",
   )
     .bind(c.params.id)
-    .first<{ id: string; feedback_id: string; filename: string; content_type: string; r2_key: string; author_id: string }>();
+    .first<{ id: string; feedback_id: string; filename: string; content_type: string; r2_key: string; author_id: string; board: string; visibility: string }>();
   if (!row) throw new ApiError(404, "not_found", "Attachment not found");
-  if (!canSeePrivate(p, { author_id: row.author_id } as FeedbackRow)) {
-    throw new ApiError(403, "forbidden", "Only the author or a developer can read attachments");
+  const fbLike = { author_id: row.author_id, board: row.board, visibility: row.visibility } as FeedbackRow;
+  if (!(await canSeeFeedback(c.env, p, fbLike)) || !(await canSeePrivate(c.env, p, fbLike))) {
+    throw new ApiError(403, "forbidden", "Only the author or the board's staff can read attachments");
   }
   const obj = await c.env.ATTACHMENTS.get(row.r2_key);
   if (!obj) throw new ApiError(404, "not_found", "Attachment not found");
@@ -582,7 +676,7 @@ export async function listNotifications(c: Ctx) {
 }
 
 export async function markNotificationsRead(c: Ctx) {
-  const p = requireWriter(c.principal);
+  const p = requireSession(c.principal);
   const body = await readJson(c.request);
   const t = now();
   if (body.ids === undefined || body.ids === null) {
@@ -605,3 +699,4 @@ export async function markNotificationsRead(c: Ctx) {
   return noContent();
 }
 
+void isEnum;

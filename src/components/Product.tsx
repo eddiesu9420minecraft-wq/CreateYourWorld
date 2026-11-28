@@ -15,6 +15,30 @@ export function statusBadge(p: ProductView) {
 }
 
 /** The primary action for a product, reflecting its real state. */
+/** Community software is always labelled as such — never presented as Pikara official software. */
+export function OriginBadge({ p }: { p: ProductView }) {
+  if (p.origin !== "ce") return null;
+  return <Badge tone="warn">CE 社群 · 非官方</Badge>;
+}
+
+export function CePublisher({ p }: { p: ProductView }) {
+  if (!p.ce) return null;
+  const c = p.ce;
+  return (
+    <div className="card ce-publisher small">
+      <div className="fb-env">
+        <span>軟體 ID</span><span className="mono">{p.id}</span>
+        <span>發布者</span><span>{c.author || c.namespace} <span className="muted mono">({c.namespace} · {c.authorUserId})</span> {c.authorVerified ? <Badge tone="ok">作者已驗證</Badge> : <Badge tone="danger">作者未驗證</Badge>}</span>
+        <span>維護者</span><span className="mono">{c.maintainers.join("、") || "—"}</span>
+        <span>授權</span><span>{c.license}</span>
+        <span>原始碼</span><span className="mono">{p.repo ? `github.com/${p.repo}` : "—"}{c.homepage ? ` · ${c.homepage}` : ""}</span>
+        <span>簽章</span><span>每個檔案都必須有作者金鑰 <span className="mono">{c.authorKeyId}</span> 的簽章；作者金鑰由 CE 平台審核並以 CE 根金鑰簽署的索引發布。</span>
+        <span>反饋管道</span><span>{c.feedbackMode === "cyw" ? "CYW 反饋中心（作者反饋板）" : c.feedbackUrl ? <>外部：<span className="mono">{c.feedbackUrl}</span></> : "—"}</span>
+      </div>
+    </div>
+  );
+}
+
 export function ProductActions({ p, onDetails }: { p: ProductView; onDetails?: () => void }) {
   const { activeJobFor, run, install, refresh, toast } = useStore();
   const job = activeJobFor(p.id);
@@ -77,9 +101,11 @@ export function ProductCard({ p, onOpen }: { p: ProductView; onOpen: () => void 
         <div className="grow">
           <div className="row gap-8 wrap">
             <div className="product-name">{p.name}</div>
+            <OriginBadge p={p} />
             {statusBadge(p)}
           </div>
           <div className="muted small">{p.tagline}</div>
+          {p.ce && <div className="muted small">由 {p.ce.author || p.ce.namespace} 發布{p.ce.authorVerified ? "（已驗證）" : ""} · {p.ce.license}</div>}
         </div>
       </div>
       <p className="product-desc">{p.description}</p>
@@ -159,7 +185,9 @@ export function ProductDetail({ p, onClose }: { p: ProductView; onClose: () => v
       </div>
     }>
       <p>{p.description}</p>
+      <CePublisher p={p} />
       <div className="row gap-12 wrap detail-bar">
+        <OriginBadge p={p} />
         {statusBadge(p)}
         {p.repo && <span className="small muted mono">github.com/{p.repo}</span>}
         {info && <span className="small muted">目前平台：{OS_LABEL[info.platform.os] ?? info.platform.os} {ARCH_LABEL[info.platform.arch] ?? info.platform.arch}</span>}

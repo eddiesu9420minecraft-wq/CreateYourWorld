@@ -66,6 +66,16 @@ pub struct Cli {
     cmd: Cmd,
 }
 
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum ModeAction {
+    /// Show the current mode and the CE index state
+    Status,
+    /// Switch to Pikara official mode (default)
+    Official,
+    /// Switch to CYW-CE community mode
+    Ce,
+}
+
 #[derive(Subcommand, Debug)]
 enum Cmd {
     /// List software, installed software or Create Your World versions
@@ -119,6 +129,19 @@ enum Cmd {
     },
     /// Details of one package
     Info { name: String },
+    /// Legal documents (drafts) and your consent records. Accepting terms is only possible in the app.
+    Legal {
+        /// Document id: terms, privacy, community, developer, publishing, notices, security. Omit to list.
+        doc: Option<String>,
+        /// zh-TW, zh-CN or en
+        #[arg(long = "doc-lang", default_value = "zh-TW")]
+        doc_lang: String,
+    },
+    /// Official / CE community mode: `cyw mode ce`, `cyw mode official`, `cyw mode status` (shared with the app)
+    Mode {
+        #[arg(value_enum, default_value = "status")]
+        action: ModeAction,
+    },
     /// Check the installation, data, network (DoH) and security setup
     Doctor,
     /// Create Your World itself
@@ -333,6 +356,8 @@ async fn dispatch(cmd: Cmd, out: &Out) -> anyhow::Result<(i32, Value)> {
         }
         Cmd::Path { action, name } => path_cmd(&core, out, action, &name),
         Cmd::Info { name } => info_cmd(&core, out, &name).await,
+        Cmd::Mode { action } => mode_cmd(&core, out, action),
+        Cmd::Legal { doc, doc_lang } => legal_cmd(&core, out, doc, &doc_lang),
         Cmd::Doctor => doctor(&core, out).await,
         Cmd::SelfCmd { cmd: SelfCmd::Update { version } } => self_update(&core, &app, out, version).await,
         Cmd::SelfCmd { cmd: SelfCmd::Versions } => self_versions(&core, &app, out).await,
@@ -341,10 +366,79 @@ async fn dispatch(cmd: Cmd, out: &Out) -> anyhow::Result<(i32, Value)> {
     }
 }
 
+// ------------------------------------------------------------------------------------------------ legal
+
+/// Show documents and consent records. There is deliberately no way to accept terms here (not even with `--yes`):
+/// consent is an interactive action in the app.
+fn legal_cmd(core: &SharedCore, out: &Out, doc: Option<String>, lang: &str) -> anyhow::Result<(i32, Value)> {
+    let docs = cyw_core::legal::current(&core.paths, lang);
+    let consents = cyw_core::legal::consents(&core.paths);
+    match doc {
+        None => {
+            out.print(&format!("{:<12} {:<14} {:<8} {:<8} {}", "DOC", "VERSION", "LANG", "STATUS", "ACCEPTED"));
+            for d in &docs {
+                let acc = consents.iter().any(|c| c.doc == d.doc && c.version == d.version && c.sha256 == d.sha256);
+                out.print(&format!("{:<12} {:<14} {:<8} {:<8} {}", d.doc, d.version, d.language, d.status, if acc { "yes" } else { "no" }));
+            }
+            out.info("條款需在 Create Your World 視窗中閱讀並勾選同意；命令列只能檢視。");
+            Ok((code::OK, json!({"docs": docs.iter().map(|d| json!({"doc": d.doc, "version": d.version, "language": d.language, "status": d.status, "sha256": d.sha256})).collect::<Vec<_>>(), "consents": consents})))
+        }
+        Some(id) => {
+            let d = docs.iter().find(|d| d.doc == id).ok_or_else(|| anyhow!("找不到文件 {id}"))?;
+            out.print(&d.text);
+            Ok((code::OK, json!({"doc": d.doc, "version": d.version, "language": d.language, "status": d.status, "sha256": d.sha256})))
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------- mode
+
+/// The mode only picks what is shown by default; installed software, settings and download jobs are untouched,
+/// and every package keeps its own source and trust root.
+fn mode_cmd(core: &SharedCore, out: &Out, action: ModeAction) -> anyhow::Result<(i32, Value)> {
+    use cyw_core::source::Mode;
+    let target = match action {
+        ModeAction::Official => Some(Mode::Official),
+        ModeAction::Ce => Some(Mode::Ce),
+        ModeAction::Status => None,
+    };
+    if let Some(m) = target {
+        core.modify_settings(|s| s.mode = m)?;
+    }
+    let mode = core.settings.read().unwrap().mode;
+    let ce = core.ce.read().unwrap().clone();
+    let installed = core.installed.lock().unwrap().clone();
+    let count = |src: cyw_core::source::Source| installed.apps.values().filter(|a| a.source == src).count();
+    let label = match mode {
+        Mode::Official => "Pikara 官方模式（official）",
+        Mode::Ce => "CYW-CE 社群模式（ce）",
+    };
+    if target.is_some() {
+        out.ok(&format!("已切換為 {label}；已安裝的軟體、設定與下載工作都保留"));
+    } else {
+        out.print(&format!("mode: {label}"));
+    }
+    out.print(&format!("installed: official {} · ce {}", count(cyw_core::source::Source::Official), count(cyw_core::source::Source::Ce)));
+    match (&ce.index, &ce.error) {
+        (Some(i), _) => out.print(&format!("ce index: sequence {} · {} packages", i.sequence, i.software.len())),
+        (None, Some(e)) => out.print(&format!("ce index: {e}")),
+        (None, None) => out.print("ce index: 尚未取得（在 CE 模式中重新整理軟體庫）"),
+    }
+    Ok((code::OK, json!({
+        "mode": mode.as_str(),
+        "installed": {"official": count(cyw_core::source::Source::Official), "ce": count(cyw_core::source::Source::Ce)},
+        "ceIndex": {"loaded": ce.index.is_some(), "sequence": ce.index.as_ref().map(|i| i.sequence), "packages": ce.index.as_ref().map(|i| i.software.len()), "error": ce.error},
+    })))
+}
+
 // ------------------------------------------------------------------------------------------------- list
 
 async fn list_software(core: &SharedCore, out: &Out) -> anyhow::Result<(i32, Value)> {
-    let views = hub::product_views(core, false).await;
+    let ce_mode = core.settings.read().unwrap().mode == cyw_core::source::Mode::Ce;
+    let views = if ce_mode { hub::ce_views(core).await } else { hub::product_views(core, false).await };
+    if ce_mode {
+        out.info("CYW-CE 社群軟體（第三方作者發布，非 Pikara 官方軟體）");
+    }
     let mut rows = vec![];
     out.print(&format!("{:<22} {:<9} {:<16} {:<16} {}", "PACKAGE", "TYPE", "LATEST", "INSTALLED", "STATUS"));
     for v in &views {
@@ -358,7 +452,7 @@ async fn list_software(core: &SharedCore, out: &Out) -> anyhow::Result<(i32, Val
         }
         rows.push(json!({"package": v.id, "name": v.name, "category": v.category, "cli": v.cli, "channel": v.channel,
             "latest": v.latest.as_ref().map(|r| &r.tag), "installed": v.installed.as_ref().map(|a| &a.current),
-            "update": v.update.as_ref().map(|r| &r.tag), "status": v.status, "signing": v.signing}));
+            "update": v.update.as_ref().map(|r| &r.tag), "status": v.status, "signing": v.signing, "source": v.origin.as_str(), "ce": v.ce}));
     }
     Ok((code::OK, json!({"software": rows})))
 }
@@ -372,7 +466,7 @@ fn list_installed(core: &SharedCore, out: &Out) -> anyhow::Result<(i32, Value)> 
         let kept: Vec<&str> = a.versions.iter().filter(|v| v.tag != a.current).map(|v| v.tag.as_str()).collect();
         let cur = a.current_version();
         out.print(&format!("{:<22} {:<16} {:<24} {}", id, a.current, if kept.is_empty() { "—".into() } else { kept.join(",") }, cur.map(|v| v.launch.display().to_string()).unwrap_or_default()));
-        rows.push(json!({"package": id, "current": a.current, "versions": a.versions.iter().map(|v| &v.tag).collect::<Vec<_>>(),
+        rows.push(json!({"package": id, "source": a.source.as_str(), "current": a.current, "versions": a.versions.iter().map(|v| &v.tag).collect::<Vec<_>>(),
             "onPath": a.on_path, "launch": cur.map(|v| &v.launch), "verification": cur.map(|v| &v.verification)}));
     }
     if db.apps.is_empty() {
@@ -503,7 +597,9 @@ async fn update_one(core: &SharedCore, app: &App, out: &Out, name: &str, dry_run
 }
 
 async fn update_all(core: &SharedCore, app: &App, out: &Out, dry_run: bool) -> anyhow::Result<(i32, Value)> {
-    let views = hub::product_views(core, true).await;
+    // every installed package is updated from its own source, whatever the mode
+    let mut views = hub::product_views(core, true).await;
+    views.extend(hub::ce_views(core).await);
     let todo: Vec<_> = views.iter().filter(|v| v.update.is_some() && v.installed.is_some()).collect();
     if todo.is_empty() {
         out.ok(t(out.lang, "nothing_to_update"));

@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  api, errText, fb, formatBytes, FB_CATEGORY, FB_REDACTION, FB_RESOLUTION, FB_STATUS, ROLE_RANK, TASK_STATUS, OS_LABEL, ARCH_LABEL,
-  type FbAttachment, type FbCategory, type FbComment, type FbDeviceStart, type FbDraft, type FbFull, type FbNotification,
-  type FbPreview, type FbProduct, type FbResolution, type FbRole, type FbServiceStatus, type FbStatus, type FbSummary, type FbTask,
-  type FbUser, type TaskStatus,
+  api, errText, fb, formatBytes, isExternalRecipient, toFbUser, FB_CATEGORY, FB_REDACTION, FB_RESOLUTION, FB_STATUS, ROLE_RANK,
+  TASK_STATUS, OS_LABEL, ARCH_LABEL,
+  type AccountStatus, type FbAttachment, type FbCategory, type FbComment, type FbDraft, type FbFull, type FbNotification,
+  type FbPreview, type FbProduct, type FbRecipientView, type FbResolution, type FbStatus, type FbSummary, type FbTask,
+  type FbUser, type FbVisibility, type Mode, type TaskStatus,
 } from "../api";
+import type { Page } from "../App";
 import { useStore } from "../store";
 import { Badge, Button, Empty, Modal, PageHeader } from "../components/ui";
 import { Icon } from "../components/Icon";
 import { AnimatePresence, StaggerItem } from "../motion";
+import { ErrorNote, NEED_SIGN_IN, NOT_DEPLOYED, ServiceBanner, useAccountStatus } from "./online";
 
 // All text from the backend is user-submitted and untrusted: it is rendered as plain text only (React escapes it;
 // nothing is ever turned into HTML, Markdown or a command).
@@ -26,54 +29,58 @@ const TRANSITIONS: Record<FbStatus, FbStatus[]> = {
 
 const rank = (u: FbUser | null | undefined) => (u ? ROLE_RANK[u.role] ?? 0 : -1);
 const when = (t: number) => new Date(t * 1000).toLocaleString("zh-TW", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-const isLocal = (b: string | null) => !!b && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(b);
+/** Built-in label, or the board's own category id (custom CE categories). */
+export const catLabel = (c: string) => FB_CATEGORY[c as FbCategory] ?? c;
 
-export function FeedbackPage({ unread, onUnread }: { unread: number; onUnread: (n: number) => void }) {
-  const { run } = useStore();
-  const [status, setStatus] = useState<FbServiceStatus | null>(null);
+/** Board-level access when it is known from elsewhere (e.g. the Developer Center for a member of the software). */
+export interface BoardAccess { staff: boolean; maintainer: boolean }
+
+/** Ask FeedbackPage to open the composer, e.g. a private security report from the Privacy Center. */
+export interface ComposeIntent { visibility: FbVisibility; product?: string }
+
+export function FeedbackPage({ unread, onUnread, go, intent, onIntentDone }: {
+  unread: number; onUnread: (n: number) => void; go: (p: Page) => void;
+  intent?: ComposeIntent | null; onIntentDone?: () => void;
+}) {
+  const { settings } = useStore();
+  const mode: Mode = settings?.mode ?? "official";
+  const { status } = useAccountStatus();
   const [products, setProducts] = useState<FbProduct[]>([]);
   const [tab, setTab] = useState<Tab>("all");
-  const [compose, setCompose] = useState(false);
-  const [signIn, setSignIn] = useState(false);
+  const [compose, setCompose] = useState<ComposeIntent | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
 
-  const refreshStatus = useCallback(() => fb.status().then(setStatus).catch(() => {}), []);
+  useEffect(() => { fb.products(mode).then(setProducts).catch(() => setProducts([])); }, [mode]);
+  useEffect(() => { setReload((n) => n + 1); }, [status?.signedIn, status?.user?.user_id]);
   useEffect(() => {
-    refreshStatus();
-    fb.products().then(setProducts).catch(() => {});
-    const un = fb.onSession(() => { refreshStatus(); setReload((n) => n + 1); });
-    return () => { un.then((f) => f()); };
-  }, [refreshStatus]);
+    if (intent) { setCompose(intent); onIntentDone?.(); }
+  }, [intent, onIntentDone]);
 
-  const user = status?.user ?? null;
+  const user = useMemo(() => toFbUser(status?.signedIn ? status.user : null), [status]);
   const staff = rank(user) >= 1;
   const productName = useCallback((id: string) => products.find((p) => p.id === id)?.name ?? id, [products]);
+  const configured = !!status?.configured;
 
   return (
     <div className="page">
       <PageHeader
         title="反饋中心"
-        subtitle="回報問題、提出建議，並追蹤處理進度。上傳前一定會先讓你預覽並確認內容。"
+        subtitle={mode === "ce"
+          ? "回報 CE 社群軟體的問題與建議：內容會交給該軟體的作者與維護者。上傳前一定會先讓你預覽並確認內容與收件者。"
+          : "回報問題、提出建議，並追蹤處理進度。上傳前一定會先讓你預覽並確認內容與收件者。"}
         actions={<>
           {user ? (
-            <>
-              <span className="chip small row gap-6"><Icon name="github" size={14} />{user.login}{user.role !== "user" && <Badge tone="gold">{user.role === "maintainer" ? "維護者" : "開發者"}</Badge>}</span>
-              <Button kind="ghost" small onClick={() => run(() => fb.signOut())}>登出</Button>
-            </>
+            <span className="chip small row gap-6"><Icon name="user" size={14} />{user.login}{user.role !== "user" && <Badge tone="gold">{user.role === "maintainer" ? "官方維護者" : "官方開發者"}</Badge>}</span>
           ) : (
-            <Button icon="github" disabled={!status?.configured} onClick={() => setSignIn(true)}>以 GitHub 登入</Button>
+            <Button icon="user" onClick={() => go("account")}>登入 CYW 帳號</Button>
           )}
-          <Button kind="primary" icon="feedback" onClick={() => setCompose(true)}>新增反饋</Button>
+          <Button kind="primary" icon="feedback" onClick={() => setCompose({ visibility: "public" })}>新增反饋</Button>
         </>}
       />
 
-      {status && !status.configured && (
-        <div className="callout warn">
-          <b>反饋服務尚未部署。</b>你仍可撰寫反饋並預覽將上傳的內容，但目前無法送出。{status.error && <div className="small mono mt-8">{status.error}</div>}
-        </div>
-      )}
-      {status?.configured && isLocal(status.base) && <div className="callout small">已連線到本機開發用反饋服務：<span className="mono">{status.base}</span></div>}
+      <ServiceBanner status={status} />
+      {configured && !user && <div className="callout small">瀏覽反饋不需要帳號；送出反饋、留言與投票需要先<button className="linkish" onClick={() => go("account")}>登入 CYW 帳號</button>。</div>}
 
       <div className="row gap-8 wrap category-tabs">
         {([["all", "全部反饋"], ["mine", "我的反饋"], ...(staff ? [["tasks", "開發任務"]] : []), ...(user ? [["notifications", `通知${unread ? `（${unread}）` : ""}`]] : [])] as [Tab, string][]).map(([id, label]) => (
@@ -81,18 +88,17 @@ export function FeedbackPage({ unread, onUnread }: { unread: number; onUnread: (
         ))}
       </div>
 
-      {(tab === "all" || tab === "mine") && status?.configured && (
-        <FeedbackList key={`${tab}-${reload}`} mine={tab === "mine"} signedIn={!!user} products={products} productName={productName} onOpen={setOpenId} />
+      {(tab === "all" || tab === "mine") && configured && (
+        <FeedbackList key={`${tab}-${reload}-${mode}`} mine={tab === "mine"} signedIn={!!user} products={products} productName={productName} onOpen={setOpenId} />
       )}
-      {(tab === "all" || tab === "mine") && status && !status.configured && <Empty icon="feedback" title="尚無可顯示的反饋">反饋服務部署後，這裡會列出所有人的回報與建議。</Empty>}
-      {tab === "mine" && status?.configured && !user && <div className="muted small mt-8">登入後可查看自己送出的反饋。</div>}
-      {tab === "tasks" && staff && <TaskList user={user!} productName={productName} onOpenFeedback={setOpenId} />}
+      {(tab === "all" || tab === "mine") && status && !configured && <Empty icon="feedback" title="尚無可顯示的反饋">{NOT_DEPLOYED}；部署後這裡會列出所有人的公開回報與建議。</Empty>}
+      {tab === "mine" && configured && !user && <div className="muted small mt-8">登入後可查看自己送出的反饋（包含私密的安全性回報）。</div>}
+      {tab === "tasks" && staff && user && <TaskList user={user} productName={productName} onOpenFeedback={setOpenId} />}
       {tab === "notifications" && user && <Notifications onOpen={setOpenId} onUnread={onUnread} />}
 
       <AnimatePresence>
-        {compose && <ComposeModal key="compose" products={products} status={status} onSignIn={() => setSignIn(true)} onClose={() => setCompose(false)}
-          onSubmitted={(id) => { setCompose(false); setReload((n) => n + 1); setOpenId(id); }} />}
-        {signIn && status && <SignInModal key="signin" status={status} onClose={() => { setSignIn(false); refreshStatus(); }} />}
+        {compose && <ComposeModal key="compose" products={products} status={status} initial={compose} go={go} onClose={() => setCompose(null)}
+          onSubmitted={(id) => { setCompose(null); setReload((n) => n + 1); setOpenId(id); }} />}
         {openId && <FeedbackDetail key={openId} id={openId} user={user} productName={productName} onClose={() => { setOpenId(null); setReload((n) => n + 1); }} />}
       </AnimatePresence>
     </div>
@@ -101,14 +107,16 @@ export function FeedbackPage({ unread, onUnread }: { unread: number; onUnread: (
 
 // ------------------------------------------------------------------ list ----
 
-function FeedbackList({ mine, signedIn, products, productName, onOpen }: {
+export function FeedbackList({ mine, signedIn, products, productName, onOpen, fixedProduct }: {
   mine: boolean; signedIn: boolean; products: FbProduct[]; productName: (id: string) => string; onOpen: (id: string) => void;
+  /** Only this product (board); hides the product filter. */
+  fixedProduct?: string;
 }) {
   const { toast } = useStore();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
-  const [product, setProduct] = useState("");
-  const [category, setCategory] = useState<FbCategory | "">("");
+  const [product, setProduct] = useState(fixedProduct ?? "");
+  const [category, setCategory] = useState<string>("");
   const [status, setStatus] = useState<FbStatus | "active" | "">("active");
   const [sort, setSort] = useState<"votes" | "new" | "updated">("new");
   const [page, setPage] = useState(1);
@@ -122,18 +130,19 @@ function FeedbackList({ mine, signedIn, products, productName, onOpen }: {
     if (mine && !signedIn) { setData({ items: [], total: 0, per_page: 20 }); return; }
     const query: Record<string, string> = { sort, page: String(page), per_page: "20" };
     if (debounced) query.q = debounced.slice(0, 100);
-    if (product) query.product = product;
+    const prod = fixedProduct ?? product;
+    if (prod) query.product = prod;
     if (category) query.category = category;
     if (status) query.status = status;
     if (mine) query.mine = "1";
     fb.call<{ items: FbSummary[]; total: number; per_page: number }>("GET", "/v1/feedback", query)
       .then((d) => { setData(d); setErr(null); })
       .catch((e) => setErr(errText(e)));
-  }, [mine, signedIn, sort, page, debounced, product, category, status]);
+  }, [mine, signedIn, sort, page, debounced, product, fixedProduct, category, status]);
   useEffect(load, [load]);
 
   const vote = async (f: FbSummary) => {
-    if (!signedIn) { toast("info", "請先以 GitHub 登入再投票"); return; }
+    if (!signedIn) { toast("info", `${NEED_SIGN_IN}才能投票`); return; }
     try {
       const r = await fb.call<{ votes: number; my_vote: boolean }>(f.my_vote ? "DELETE" : "POST", `/v1/feedback/${f.id}/vote`);
       setData((d) => d && { ...d, items: d.items.map((x) => (x.id === f.id ? { ...x, votes: r.votes, my_vote: r.my_vote } : x)) });
@@ -148,11 +157,13 @@ function FeedbackList({ mine, signedIn, products, productName, onOpen }: {
           <Icon name="search" size={16} />
           <input placeholder="搜尋反饋標題與內容" value={q} maxLength={100} onChange={(e) => setQ(e.target.value)} />
         </div>
-        <select value={product} onChange={(e) => setProduct(e.target.value)} aria-label="軟體">
-          <option value="">所有軟體</option>
-          {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-        </select>
-        <select value={category} onChange={(e) => setCategory(e.target.value as FbCategory | "")} aria-label="類別">
+        {!fixedProduct && (
+          <select value={product} onChange={(e) => setProduct(e.target.value)} aria-label="軟體">
+            <option value="">所有軟體</option>
+            {products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        )}
+        <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="類別">
           <option value="">所有類別</option>
           {CATEGORIES.map((c) => <option key={c} value={c}>{FB_CATEGORY[c]}</option>)}
         </select>
@@ -167,7 +178,7 @@ function FeedbackList({ mine, signedIn, products, productName, onOpen }: {
           <option value="updated">最近更新</option>
         </select>
       </div>
-      {err && <div className="callout warn small">{err}</div>}
+      <ErrorNote error={err} />
       {data && data.items.length === 0 && !err && <Empty icon="feedback" title={mine ? "你還沒有送出反饋" : "沒有符合條件的反饋"}>可以調整篩選條件，或新增一則反饋。</Empty>}
       {data && data.items.length > 0 && (
         <div className="card list fb-list">
@@ -179,8 +190,9 @@ function FeedbackList({ mine, signedIn, products, productName, onOpen }: {
               <button className="fb-row-main" onClick={() => onOpen(f.id)}>
                 <div className="fb-title">{f.title}<span className="muted small"> #{f.number}</span></div>
                 <div className="row gap-6 wrap small muted mt-4">
+                  {f.visibility === "security" && <Badge tone="danger"><Icon name="lock" size={11} />私密安全回報</Badge>}
                   <Badge tone={STATUS_TONE[f.status]}>{FB_STATUS[f.status]}{f.resolution ? `・${FB_RESOLUTION[f.resolution]}` : ""}</Badge>
-                  <Badge>{FB_CATEGORY[f.category]}</Badge>
+                  <Badge>{catLabel(f.category)}</Badge>
                   <span>{productName(f.product)}</span>
                   {f.fixed_in && <Badge tone="ok">已於 {f.fixed_in} 修復</Badge>}
                   {f.github && <span className="row gap-6"><Icon name="github" size={12} />#{f.github.number}</span>}
@@ -208,6 +220,12 @@ function FeedbackList({ mine, signedIn, products, productName, onOpen }: {
 const MAX_FILES = 5;
 const ACCEPT = "image/png,image/jpeg,image/webp,.txt,.log,text/plain";
 
+interface BoardConfig {
+  mode: "cyw" | "github" | "external"; url: string | null;
+  categories: { id: string; label: string }[]; templates: { bug?: string; feature?: string };
+  security: { private_reports: boolean; contact_url: string | null };
+}
+
 function readAsBase64(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -217,17 +235,70 @@ function readAsBase64(file: Blob): Promise<string> {
   });
 }
 
-function ComposeModal({ products, status, onSignIn, onClose, onSubmitted }: {
-  products: FbProduct[]; status: FbServiceStatus | null; onSignIn: () => void; onClose: () => void; onSubmitted: (id: string) => void;
+/** The author's own tracker: CYW sends nothing, so it never says "sent". */
+function ExternalTracker({ url }: { url: string | null }) {
+  const { toast } = useStore();
+  return (
+    <div className="callout warn fb-external">
+      <b>此軟體使用外部回報管道</b>
+      <div className="small mt-4">作者選擇在自己的頁面接收回報，CYW 不會代為送出任何內容。請到作者的官方頁面回報：</div>
+      {url ? <div className="mono small mt-4">{url}</div> : <div className="small mt-4">（作者沒有提供網址）</div>}
+      {url && <div className="mt-8"><Button small icon="github" onClick={() => fb.openExternal(url).catch((e) => toast("error", errText(e)))}>開啟官方回報頁面</Button></div>}
+    </div>
+  );
+}
+
+function RecipientBox({ r, visibility }: { r: { label: string; members: string[]; visibilityNote: string }; visibility: FbVisibility }) {
+  return (
+    <div className="card fb-recipient">
+      <div className="row gap-6 wrap small"><Icon name="user" size={14} /><b>收件者：{r.label}</b>
+        {visibility === "security" ? <Badge tone="danger">私密安全回報</Badge> : <Badge>公開回報</Badge>}</div>
+      <div className="small muted mt-4">{r.members.length ? `成員：${r.members.join("、")}` : "成員：（線上服務沒有列出成員）"}</div>
+      <div className="small mt-4">{r.visibilityNote}</div>
+    </div>
+  );
+}
+
+function ComposeModal({ products, status, initial, go, onClose, onSubmitted }: {
+  products: FbProduct[]; status: AccountStatus | null; initial: ComposeIntent; go: (p: Page) => void; onClose: () => void; onSubmitted: (id: string) => void;
 }) {
   const { toast } = useStore();
-  const [draft, setDraft] = useState<FbDraft>({ product: "CreateYourWorld", category: "bug", title: "", body: "", includeEnvironment: true, includeDiagnostics: false, attachments: [] });
+  const firstProduct = initial.product ?? (products.find((p) => p.id === "CreateYourWorld") ?? products[0])?.id ?? "";
+  const [draft, setDraft] = useState<FbDraft>({ product: firstProduct, category: "bug", title: "", body: "", includeEnvironment: true, includeDiagnostics: false, attachments: [], visibility: initial.visibility });
   const [files, setFiles] = useState<{ filename: string; size: number; dataBase64: string }[]>([]);
   const [preview, setPreview] = useState<FbPreview | null>(null);
+  const [recipient, setRecipient] = useState<FbRecipientView | null>(null);
+  const [recipientErr, setRecipientErr] = useState<string | null>(null);
+  const [config, setConfig] = useState<BoardConfig | null>(null);
+  const [bodyTouched, setBodyTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const set = <K extends keyof FbDraft>(k: K, v: FbDraft[K]) => setDraft((d) => ({ ...d, [k]: v }));
+  useEffect(() => { if (!draft.product && products[0]) set("product", products[0].id); }, [products, draft.product]);
+
+  // who receives it + the board's categories/templates, before anything is written
+  useEffect(() => {
+    if (!draft.product) return;
+    let alive = true;
+    setRecipient(null); setRecipientErr(null); setConfig(null);
+    fb.recipient(draft.product).then((r) => {
+      if (!alive) return;
+      setRecipient(r);
+      if (!isExternalRecipient(r)) {
+        fb.call<BoardConfig>("GET", `/v1/boards/${encodeURIComponent(r.recipient.board)}/config`)
+          .then((c) => alive && setConfig(c)).catch(() => {});
+      }
+    }).catch((e) => alive && setRecipientErr(errText(e)));
+    return () => { alive = false; };
+  }, [draft.product]);
+
+  const categories = config?.categories?.length ? config.categories : CATEGORIES.map((c) => ({ id: c, label: FB_CATEGORY[c] }));
+  useEffect(() => {
+    if (!categories.some((c) => c.id === draft.category)) set("category", categories[0]?.id ?? "general");
+  }, [config]); // eslint-disable-line react-hooks/exhaustive-deps
+  const template = draft.category === "bug" ? config?.templates?.bug : draft.category === "feature" ? config?.templates?.feature : undefined;
+  useEffect(() => { if (template && !bodyTouched) set("body", template); }, [template, bodyTouched]);
 
   const addFiles = async (list: FileList | File[]) => {
     const arr = Array.from(list);
@@ -254,18 +325,21 @@ function ComposeModal({ products, status, onSignIn, onClose, onSubmitted }: {
     } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
 
+  const external = recipient && isExternalRecipient(recipient) ? recipient : null;
+  const cyw = recipient && !isExternalRecipient(recipient) ? recipient.recipient : null;
   const titleLen = [...draft.title.trim()].length;
   const bodyLen = [...draft.body.trim()].length;
-  const valid = titleLen >= 5 && titleLen <= 120 && bodyLen >= 10 && bodyLen <= 8000;
+  const valid = !!draft.product && titleLen >= 5 && titleLen <= 120 && bodyLen >= 10 && bodyLen <= 8000 && !external;
+  const securityAllowed = config ? config.security?.private_reports !== false : true;
 
   if (preview) {
-    return <PreviewModal preview={preview} status={status} onSignIn={onSignIn}
+    return <PreviewModal preview={preview} status={status} go={go}
       onBack={() => { fb.discard(preview.id).catch(() => {}); setPreview(null); }}
       onClose={() => { fb.discard(preview.id).catch(() => {}); onClose(); }} onSubmitted={onSubmitted} />;
   }
 
   return (
-    <Modal wide title="新增反饋" onClose={onClose} footer={<>
+    <Modal wide title={draft.visibility === "security" ? "私密安全漏洞回報" : "新增反饋"} onClose={onClose} footer={<>
       <Button kind="ghost" onClick={onClose}>取消</Button>
       <Button kind="primary" icon="shield" disabled={!valid || busy} onClick={doPreview}>{busy ? "整理中…" : "預覽將上傳的內容"}</Button>
     </>}>
@@ -273,48 +347,71 @@ function ComposeModal({ products, status, onSignIn, onClose, onSubmitted }: {
         <div className="fb-form-row">
           <label>軟體
             <select value={draft.product} onChange={(e) => set("product", e.target.value)}>
+              {products.length === 0 && <option value="">（沒有可回報的軟體）</option>}
               {products.map((p) => <option key={p.id} value={p.id}>{p.name}{p.installed ? `（${p.installed}）` : ""}</option>)}
             </select>
           </label>
           <label>類別
-            <select value={draft.category} onChange={(e) => set("category", e.target.value as FbCategory)}>
-              {CATEGORIES.map((c) => <option key={c} value={c}>{FB_CATEGORY[c]}</option>)}
+            <select value={draft.category} onChange={(e) => set("category", e.target.value)} disabled={!!external}>
+              {categories.map((c) => <option key={c.id} value={c.id}>{FB_CATEGORY[c.id as FbCategory] ?? c.label}</option>)}
             </select>
           </label>
         </div>
-        <label>標題 <span className="muted small">{titleLen}/120</span>
-          <input className="fb-input" value={draft.title} maxLength={140} placeholder="一句話描述問題或建議" onChange={(e) => set("title", e.target.value)} />
-        </label>
-        <label>內容 <span className="muted small">{bodyLen}/8000</span>
-          <textarea className="fb-input fb-textarea" value={draft.body} maxLength={9000}
-            placeholder={draft.category === "bug" ? "發生了什麼？重現步驟？預期的結果？" : "請描述你的想法或遇到的情況"} onChange={(e) => set("body", e.target.value)} />
-        </label>
-        <div className="fb-attach">
-          <div className="row gap-8">
-            <Button small icon="clip" onClick={() => fileInput.current?.click()} disabled={files.length >= MAX_FILES}>加入圖片／日誌</Button>
-            <span className="muted small">PNG、JPEG、WebP（≤ 4 MiB）或文字日誌（≤ 1 MiB）；也可以直接貼上截圖。</span>
-            <input ref={fileInput} type="file" accept={ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
-          </div>
-          {files.map((f, i) => (
-            <div key={i} className="row gap-8 small fb-file">
-              <Icon name="clip" size={14} /><span className="grow">{f.filename}</span><span className="muted">{formatBytes(f.size)}</span>
-              <button className="icon-btn" aria-label="移除" onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button>
+
+        {external && <ExternalTracker url={external.url} />}
+        {recipientErr && <div className="callout small fb-text">無法取得收件者：{recipientErr}{status && !status.configured && <div className="mt-4">你仍可撰寫並在本機預覽，但目前無法送出。</div>}</div>}
+        {cyw && <RecipientBox r={cyw} visibility={draft.visibility ?? "public"} />}
+
+        {!external && (
+          <>
+            <div className="fb-section">
+              <div className="fb-section-title">誰看得到</div>
+              <div className="row gap-8 wrap" role="radiogroup" aria-label="可見範圍">
+                <label className="row gap-6 fb-check"><input type="radio" name="fb-visibility" checked={draft.visibility !== "security"} onChange={() => set("visibility", "public")} />公開回報</label>
+                <label className="row gap-6 fb-check"><input type="radio" name="fb-visibility" disabled={!securityAllowed} checked={draft.visibility === "security"} onChange={() => set("visibility", "security")} />私密安全漏洞回報</label>
+              </div>
+              <div className="muted small">
+                {draft.visibility === "security"
+                  ? `只有你、${cyw?.label ?? "此軟體的維護者"}（以及官方維護者或 CE 管理員）看得到。請不要在公開回報中描述可被利用的漏洞。`
+                  : "標題與內容會公開顯示；附件與環境資訊只有你與開發者看得到。"}
+                {config?.security?.contact_url && <> 作者另提供安全聯絡管道：<span className="mono">{config.security.contact_url}</span></>}
+              </div>
             </div>
-          ))}
-        </div>
-        <label className="row gap-8 fb-check"><input type="checkbox" className="switch" checked={draft.includeEnvironment} onChange={(e) => set("includeEnvironment", e.target.checked)} />
-          附上軟體版本、作業系統與 CPU 架構（可在預覽中查看）</label>
-        <label className="row gap-8 fb-check"><input type="checkbox" className="switch" checked={draft.includeDiagnostics} onChange={(e) => set("includeDiagnostics", e.target.checked)} />
-          附上 CYW 診斷日誌（最近的下載／安裝錯誤，會自動遮蔽）</label>
-        <div className="callout small"><Icon name="lock" size={14} /> 按下「預覽」只會在本機整理資料：Token、私鑰、密碼、IP、使用者名稱與敏感路徑會自動遮蔽，圖片的 EXIF／GPS 等中繼資料會被移除。確認之前不會上傳任何東西。</div>
-        {error && <div className="callout warn small">{error}</div>}
+            <label>標題 <span className="muted small">{titleLen}/120</span>
+              <input className="fb-input" value={draft.title} maxLength={140} placeholder="一句話描述問題或建議" onChange={(e) => set("title", e.target.value)} />
+            </label>
+            <label>內容 <span className="muted small">{bodyLen}/8000</span>{template && <span className="muted small">（已套用作者提供的範本）</span>}
+              <textarea className="fb-input fb-textarea" value={draft.body} maxLength={9000}
+                placeholder={draft.category === "bug" ? "發生了什麼？重現步驟？預期的結果？" : "請描述你的想法或遇到的情況"} onChange={(e) => { setBodyTouched(true); set("body", e.target.value); }} />
+            </label>
+            <div className="fb-attach">
+              <div className="row gap-8">
+                <Button small icon="clip" onClick={() => fileInput.current?.click()} disabled={files.length >= MAX_FILES}>加入圖片／日誌</Button>
+                <span className="muted small">PNG、JPEG、WebP（≤ 4 MiB）或文字日誌（≤ 1 MiB）；也可以直接貼上截圖。</span>
+                <input ref={fileInput} type="file" accept={ACCEPT} multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
+              </div>
+              {files.map((f, i) => (
+                <div key={i} className="row gap-8 small fb-file">
+                  <Icon name="clip" size={14} /><span className="grow">{f.filename}</span><span className="muted">{formatBytes(f.size)}</span>
+                  <button className="icon-btn" aria-label="移除" onClick={() => setFiles((cur) => cur.filter((_, j) => j !== i))}><Icon name="close" size={14} /></button>
+                </div>
+              ))}
+            </div>
+            <label className="row gap-8 fb-check"><input type="checkbox" className="switch" checked={draft.includeEnvironment} onChange={(e) => set("includeEnvironment", e.target.checked)} />
+              附上軟體版本、作業系統與 CPU 架構（可在預覽中查看）</label>
+            <label className="row gap-8 fb-check"><input type="checkbox" className="switch" checked={draft.includeDiagnostics} onChange={(e) => set("includeDiagnostics", e.target.checked)} />
+              附上 CYW 診斷日誌（最近的下載／安裝錯誤，會自動遮蔽）</label>
+            <div className="callout small"><Icon name="lock" size={14} /> 按下「預覽」只會在本機整理資料：Token、私鑰、密碼、IP、使用者名稱與敏感路徑會自動遮蔽，圖片的 EXIF／GPS 等中繼資料會被移除。確認之前不會上傳任何東西。</div>
+          </>
+        )}
+        <ErrorNote error={error} />
       </div>
     </Modal>
   );
 }
 
-function PreviewModal({ preview, status, onSignIn, onBack, onClose, onSubmitted }: {
-  preview: FbPreview; status: FbServiceStatus | null; onSignIn: () => void; onBack: () => void; onClose: () => void; onSubmitted: (id: string) => void;
+function PreviewModal({ preview, status, go, onBack, onClose, onSubmitted }: {
+  preview: FbPreview; status: AccountStatus | null; go: (p: Page) => void; onBack: () => void; onClose: () => void; onSubmitted: (id: string) => void;
 }) {
   const { toast } = useStore();
   const [agree, setAgree] = useState(false);
@@ -322,30 +419,43 @@ function PreviewModal({ preview, status, onSignIn, onBack, onClose, onSubmitted 
   const [error, setError] = useState<string | null>(null);
   const red = Object.entries(preview.redactions);
   const env = preview.payload.environment as Record<string, string | null> | null;
-  const canSend = !!status?.configured && !!status.user;
+  const visibility: FbVisibility = preview.payload.visibility === "security" ? "security" : "public";
+  const signedIn = !!status?.configured && !!status.signedIn;
+  const canSend = signedIn && !!preview.recipient;
+  const recipientName = preview.recipient?.label ?? "反饋服務";
 
   const send = async () => {
     setBusy(true); setError(null);
     try {
       const r = await fb.submit(preview.id, preview.sha256);
       if (r.attachmentErrors.length) toast("error", `部分附件上傳失敗：${r.attachmentErrors.join("；")}`);
-      toast("ok", `已送出反饋 #${r.feedback.number}`);
+      toast("ok", `已送出反饋 #${r.feedback.number} 給 ${recipientName}`);
       onSubmitted(r.feedback.id);
     } catch (e) { setError(errText(e)); setBusy(false); }
   };
 
   return (
-    <Modal wide title="確認將上傳的內容" onClose={onClose} footer={<>
+    <Modal wide title="確認將上傳的內容與收件者" onClose={onClose} footer={<>
       <Button kind="ghost" onClick={onBack}>返回修改</Button>
-      {!status?.user && status?.configured && <Button icon="github" onClick={onSignIn}>以 GitHub 登入</Button>}
+      {!signedIn && status?.configured && <Button icon="user" onClick={() => { onClose(); go("account"); }}>登入 CYW 帳號</Button>}
       <Button kind="primary" icon="check" disabled={!agree || !canSend || busy} onClick={send}>{busy ? "上傳中…" : "確認並上傳"}</Button>
     </>}>
       <div className="fb-preview">
-        <div className="muted small">目的地：<span className="mono">{preview.endpoint}</span></div>
-        <div className="fb-redact row gap-6 wrap">
-          <Icon name="shield" size={14} />
-          {red.length === 0 ? <span className="small muted">沒有偵測到需要遮蔽的敏感資料。</span>
-            : red.map(([k, n]) => <Badge key={k} tone="gold">{FB_REDACTION[k] ?? k} × {n}</Badge>)}
+        <div className="fb-preview-grid">
+          <div className="fb-section">
+            <div className="fb-section-title">收件者</div>
+            {preview.recipient ? <RecipientBox r={preview.recipient} visibility={visibility} />
+              : <div className="callout warn small">尚未取得收件者（{status?.configured ? "需要登入" : NOT_DEPLOYED}），因此無法上傳。</div>}
+            <div className="muted small">目的地：<span className="mono">{preview.endpoint}</span></div>
+          </div>
+          <div className="fb-section">
+            <div className="fb-section-title">已遮蔽的敏感資料</div>
+            <div className="fb-redact row gap-6 wrap">
+              <Icon name="shield" size={14} />
+              {red.length === 0 ? <span className="small muted">沒有偵測到需要遮蔽的敏感資料。</span>
+                : red.map(([k, n]) => <Badge key={k} tone="gold">{FB_REDACTION[k] ?? k} × {n}</Badge>)}
+            </div>
+          </div>
         </div>
         <Section title="標題"><div className="fb-text">{String(preview.payload.title)}</div></Section>
         <Section title="內容"><pre className="notes fb-text">{String(preview.payload.body)}</pre></Section>
@@ -378,13 +488,15 @@ function PreviewModal({ preview, status, onSignIn, onBack, onClose, onSubmitted 
         )}
         {preview.warnings.map((w, i) => <div key={i} className="callout warn small">{w}</div>)}
         <details className="small muted"><summary>完整的上傳資料（JSON）</summary><pre className="notes mono">{JSON.stringify(preview.payload, null, 2)}</pre></details>
-        {!status?.configured && <div className="callout warn small">反饋服務尚未部署，目前無法上傳。</div>}
-        {status?.configured && !status.user && <div className="callout small">送出前需要以 GitHub 登入（只用來識別你的帳號，CYW 不會取得你的 GitHub Token）。</div>}
+        {!status?.configured && <div className="callout warn small">{NOT_DEPLOYED}，目前無法上傳。</div>}
+        {status?.configured && !signedIn && <div className="callout small">{NEED_SIGN_IN}才能送出。</div>}
         <label className="row gap-8 fb-check fb-agree">
           <input type="checkbox" className="switch" checked={agree} onChange={(e) => setAgree(e.target.checked)} />
-          我已檢查以上內容，同意將它們上傳到反饋服務。反饋內容（不含附件與環境資訊）會公開顯示。
+          {visibility === "security"
+            ? `我已檢查以上內容，同意將它們上傳並交給「${recipientName}」。這是私密安全回報，只有我與收件者看得到。`
+            : `我已檢查以上內容，同意將它們上傳並交給「${recipientName}」。標題與內容（不含附件與環境資訊）會公開顯示。`}
         </label>
-        {error && <div className="callout warn small">{error}</div>}
+        <ErrorNote error={error} />
       </div>
     </Modal>
   );
@@ -394,72 +506,13 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   return <div className="fb-section"><div className="fb-section-title">{title}</div>{children}</div>;
 }
 
-// ------------------------------------------------------------------ sign-in ----
-
-function SignInModal({ status, onClose }: { status: FbServiceStatus; onClose: () => void }) {
-  const { toast } = useStore();
-  const [dev, setDev] = useState<FbDeviceStart | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [login, setLogin] = useState("tester");
-  const [role, setRole] = useState<FbRole>("user");
-  const timer = useRef<number | null>(null);
-
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
-
-  const start = async () => {
-    setError(null);
-    try {
-      const d = await fb.signInStart();
-      setDev(d);
-      const deadline = Date.now() + d.expiresIn * 1000;
-      let interval = d.interval;
-      const poll = async () => {
-        if (Date.now() > deadline) { setError("驗證碼已過期，請重新開始"); return; }
-        try {
-          const u = await fb.signInPoll();
-          if (u) { toast("ok", `已登入：${u.login}`); onClose(); return; }
-        } catch (e) {
-          const t = errText(e);
-          if (t.includes("slow_down")) interval += 5;
-          else { setError(t); return; }
-        }
-        timer.current = window.setTimeout(poll, interval * 1000);
-      };
-      timer.current = window.setTimeout(poll, interval * 1000);
-    } catch (e) { setError(errText(e)); }
-  };
-
-  return (
-    <Modal title="以 GitHub 登入反饋中心" onClose={onClose}>
-      <p className="muted small">使用 GitHub 裝置登入：CYW 只會取得反饋服務的工作階段，不會取得或保存你的 GitHub Token 與密碼。</p>
-      {!dev && <Button kind="primary" icon="github" onClick={start}>開始登入</Button>}
-      {dev && (
-        <div className="fb-device">
-          <div className="muted small">已在瀏覽器開啟 <span className="mono">{dev.verificationUri}</span>，請輸入下列代碼：</div>
-          <div className="fb-code mono">{dev.userCode}</div>
-          <div className="muted small row gap-6"><Icon name="refresh" size={14} className="spin" />等待 GitHub 授權…</div>
-        </div>
-      )}
-      {error && <div className="callout warn small mt-8">{error}</div>}
-      {isLocal(status.base) && (
-        <details className="mt-16 small">
-          <summary>本機開發登入（僅限 127.0.0.1 的開發用服務）</summary>
-          <div className="row gap-8 mt-8">
-            <input className="fb-input" value={login} onChange={(e) => setLogin(e.target.value)} aria-label="帳號" />
-            <select value={role} onChange={(e) => setRole(e.target.value as FbRole)} aria-label="角色">
-              <option value="user">一般使用者</option><option value="developer">開發者</option><option value="maintainer">維護者</option>
-            </select>
-            <Button small onClick={async () => { try { await fb.devSignIn(login, role); onClose(); } catch (e) { setError(errText(e)); } }}>登入</Button>
-          </div>
-        </details>
-      )}
-    </Modal>
-  );
-}
-
 // ------------------------------------------------------------------ detail ----
 
-function FeedbackDetail({ id, user, productName, onClose }: { id: string; user: FbUser | null; productName: (id: string) => string; onClose: () => void }) {
+export function FeedbackDetail({ id, user, productName, onClose, access }: {
+  id: string; user: FbUser | null; productName: (id: string) => string; onClose: () => void;
+  /** Overrides the official-role check (e.g. a member of a CE software on its own board). The server still decides. */
+  access?: BoardAccess;
+}) {
   const { toast } = useStore();
   const [f, setF] = useState<FbFull | null>(null);
   const [comments, setComments] = useState<FbComment[]>([]);
@@ -467,9 +520,9 @@ function FeedbackDetail({ id, user, productName, onClose }: { id: string; user: 
   const [official, setOfficial] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const staff = rank(user) >= 1;
-  const maintainer = rank(user) >= 2;
-  const mine = !!user && f?.author?.login === user.login;
+  const staff = access ? access.staff : rank(user) >= 1;
+  const maintainer = access ? access.maintainer : rank(user) >= 2;
+  const mine = !!user && !!f?.author && (f.author.user_id ? f.author.user_id === user.user_id : f.author.login === user.login);
 
   const load = useCallback(async () => {
     try {
@@ -500,7 +553,8 @@ function FeedbackDetail({ id, user, productName, onClose }: { id: string; user: 
         <div className="fb-detail">
           <div className="row gap-6 wrap small">
             <Badge tone={STATUS_TONE[f.status]}>{FB_STATUS[f.status]}{f.resolution ? `・${FB_RESOLUTION[f.resolution]}` : ""}</Badge>
-            <Badge>{FB_CATEGORY[f.category]}</Badge>
+            {f.visibility === "security" && <Badge tone="danger"><Icon name="lock" size={11} />私密安全回報</Badge>}
+            <Badge>{catLabel(f.category)}</Badge>
             <span className="muted">{productName(f.product)}</span>
             {f.fixed_in && <Badge tone="ok">已於 {f.fixed_in} 修復</Badge>}
             {f.labels.map((l) => <Badge key={l}>{l}</Badge>)}
@@ -523,7 +577,7 @@ function FeedbackDetail({ id, user, productName, onClose }: { id: string; user: 
           )}
           {f.attachments.length > 0 && <Attachments items={f.attachments} />}
 
-          {staff && <StaffPanel f={f} maintainer={maintainer} busy={busy} act={act} />}
+          {staff && <StaffPanel f={f} maintainer={maintainer} official={!access} busy={busy} act={act} />}
           {!staff && mine && f.status !== "closed" && f.status !== "released" && (
             <div className="row gap-8"><Button small kind="ghost" onClick={() => act(() => fb.call("POST", `/v1/feedback/${id}/close`, undefined, { resolution: "completed" }), "已關閉")}>問題已解決，關閉反饋</Button></div>
           )}
@@ -615,7 +669,7 @@ function Attachments({ items }: { items: FbAttachment[] }) {
   );
 }
 
-function StaffPanel({ f, maintainer, busy, act }: { f: FbFull; maintainer: boolean; busy: boolean; act: (fn: () => Promise<unknown>, ok?: string) => Promise<void> }) {
+function StaffPanel({ f, maintainer, official, busy, act }: { f: FbFull; maintainer: boolean; official: boolean; busy: boolean; act: (fn: () => Promise<unknown>, ok?: string) => Promise<void> }) {
   const [assignee, setAssignee] = useState(f.assignee?.login ?? "");
   const [labels, setLabels] = useState(f.labels.join(", "));
   const [resolution, setResolution] = useState<FbResolution>("completed");
@@ -632,7 +686,7 @@ function StaffPanel({ f, maintainer, busy, act }: { f: FbFull; maintainer: boole
         {!f.github && <Button small icon="github" disabled={busy} onClick={() => act(() => fb.call("POST", `/v1/feedback/${f.id}/github`), "已建立 GitHub Issue")}>同步到 GitHub Issues</Button>}
       </div>
       <div className="row gap-8 wrap mt-8">
-        <input className="fb-input fb-inline" value={assignee} placeholder="指派給（GitHub 帳號）" onChange={(e) => setAssignee(e.target.value)} />
+        <input className="fb-input fb-inline" value={assignee} placeholder="指派給（暱稱或使用者 ID）" onChange={(e) => setAssignee(e.target.value)} />
         <Button small disabled={busy} onClick={() => patch({ assignee: assignee.trim() || null }, "已更新指派")}>指派</Button>
         <input className="fb-input fb-inline" value={labels} placeholder="標籤，以逗號分隔" onChange={(e) => setLabels(e.target.value)} />
         <Button small disabled={busy} onClick={() => patch({ labels: labels.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 10) }, "已更新標籤")}>更新標籤</Button>
@@ -646,7 +700,7 @@ function StaffPanel({ f, maintainer, busy, act }: { f: FbFull; maintainer: boole
           <Button small kind="danger" disabled={busy} onClick={() => act(() => fb.call("POST", `/v1/feedback/${f.id}/close`, undefined, { resolution, note: note || undefined }), "已關閉反饋")}>關閉反饋</Button>
         </div>
       )}
-      {maintainer && !closed && (
+      {maintainer && official && !closed && (
         <div className="row gap-8 wrap mt-8">
           <label className="row gap-6 small"><input type="checkbox" className="switch" checked={agentAllowed} onChange={(e) => setAgentAllowed(e.target.checked)} />允許 AI Agent 分析並提交修復 PR</label>
           <Button small icon="task" disabled={busy} onClick={() => act(() => fb.call("POST", `/v1/feedback/${f.id}/tasks`, undefined, { agent_allowed: agentAllowed, assignee: assignee.trim() || undefined }), "已轉換為 CYWS 開發任務")}>轉換為 CYWS 開發任務</Button>
@@ -770,7 +824,7 @@ function ReleaseModal({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState("");
   const [numbers, setNumbers] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  useEffect(() => { fb.products().then(setProducts).catch(() => {}); }, []);
+  useEffect(() => { fb.products("official").then(setProducts).catch(() => {}); }, []);
   const nums = useMemo(() => numbers.split(/[\s,]+/).map((s) => parseInt(s.replace(/^#/, ""), 10)).filter((n) => Number.isInteger(n) && n > 0), [numbers]);
   const send = async () => {
     try {

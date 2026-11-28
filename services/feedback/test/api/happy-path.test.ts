@@ -21,12 +21,12 @@ describe("happy path", () => {
     const commenter = await login("user");
     const dev = await login("developer");
     const maintainer = await login("maintainer", BOOTSTRAP_MAINTAINER);
-    expect(maintainer.user.role).toBe("maintainer");
+    expect(maintainer.user.roles).toContain("official_maintainer");
 
     // me
     const me = await callJson("GET", "/v1/me", { token: author.token });
     expect(me.status).toBe(200);
-    expect(me.body.user).toMatchObject({ login: author.login, role: "user" });
+    expect(me.body.user).toMatchObject({ login: author.login, role: "user", user_id: author.user_id });
 
     // ---- create ----------------------------------------------------------------------------
     const marker = uniq("zebra");
@@ -50,7 +50,7 @@ describe("happy path", () => {
     expect(fb.status).toBe("open");
     expect(fb.environment).toMatchObject({ cyw_version: "0.1.3-alpha", os_version: "Windows 11 (26200)" });
     expect(fb.subscribed).toBe(true);
-    expect(fb.author).toEqual({ login: author.login, role: "user", avatar_url: null });
+    expect(fb.author).toEqual({ user_id: author.user_id, login: author.login, nickname: author.login, role: "user", avatar_url: null });
 
     const other = await createFeedback(dev, { product: "runX", category: "feature", title: `Dark mode please ${marker}` });
 
@@ -108,7 +108,7 @@ describe("happy path", () => {
     // ---- status changes --------------------------------------------------------------------
     const triage = await callJson("PATCH", `/v1/feedback/${fb.id}`, {
       token: dev.token,
-      body: { status: "triaged", labels: ["crash", "save"], assignee: dev.login },
+      body: { status: "triaged", labels: ["crash", "save"], assignee: dev.user_id },
     });
     expect(triage.status).toBe(200);
     expect(triage.body.feedback).toMatchObject({ status: "triaged", labels: ["crash", "save"] });
@@ -214,7 +214,7 @@ describe("happy path", () => {
     const triaged = await callJson("GET", `/v1/feedback/${task2Fb.id}`);
     expect(triaged.body.feedback.status).toBe("triaged");
 
-    const assign = await callJson("PATCH", `/v1/tasks/${task.id}`, { token: maintainer.token, body: { assignee: dev.login } });
+    const assign = await callJson("PATCH", `/v1/tasks/${task.id}`, { token: maintainer.token, body: { assignee: dev.user_id } });
     expect(assign.status).toBe(200);
     expect(assign.body.task.assignee.login).toBe(dev.login);
     const inProg = await callJson("PATCH", `/v1/tasks/${task.id}`, { token: agent, body: { status: "in_progress" } });
@@ -232,7 +232,7 @@ describe("happy path", () => {
     expect(afterPr.body.task.status).toBe("in_review");
     expect(afterPr.body.task.analysis).toHaveLength(1);
     expect(afterPr.body.task.pull_requests).toHaveLength(1);
-    const listed = await callJson("GET", `/v1/tasks?status=in_review&product=PikaraScienceStudio&assignee=${dev.login}`, { token: cyws });
+    const listed = await callJson("GET", `/v1/tasks?status=in_review&product=PikaraScienceStudio&assignee=${dev.user_id}`, { token: cyws });
     expect(listed.body.items.map((t: any) => t.id)).toContain(task.id);
     expect((await callJson("GET", `/v1/feedback/${task2Fb.id}`)).body.feedback.status).toBe("in_progress");
     const done = await callJson("PATCH", `/v1/tasks/${task.id}`, { token: dev.token, body: { status: "done" } });

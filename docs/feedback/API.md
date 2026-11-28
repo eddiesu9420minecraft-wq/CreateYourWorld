@@ -254,3 +254,7 @@ Clarifications and small deviations made while implementing the Worker. Everythi
 * **Other**: `GET /v1/me` with a service token → `403 agent_forbidden`. Wrong method on a known path → `405 method_not_allowed`.
   `GET /v1/health` → `{ ok: true }`. Notification lists return the newest 200. `POST /v1/admin/bans/:login` →
   `{ login, banned: true }`, `DELETE` → `{ login, banned: false }`; bootstrap maintainers can't be banned or demoted (`403`).
+* **Phase 2 (accounts, boards)**: sessions are now account sessions with a verified email (`docs/api/ACCOUNT_CE.md`).
+  `assignee`, `/v1/admin/roles/:…` and `/v1/admin/bans/:…` take account ids (`user_id`); admin writes need `X-Step-Up`;
+  `POST /v1/auth/device|token` sign in only with a linked GitHub account; feedback has `board` and `visibility`.
+  See ACCOUNT_CE.md §7 for the full list.

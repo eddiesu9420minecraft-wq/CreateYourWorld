@@ -1,7 +1,7 @@
 // Input abuse: consent, honeypot, links, duplicates, rate limits, bans, oversized bodies, production mode.
 import { describe, expect, it } from "vitest";
-import { sha256Hex } from "../../src/crypto";
-import { BOOTSTRAP_MAINTAINER, call, callJson, createFeedback, env, feedbackBody, login, randomIp, uniq } from "../helpers";
+import { ipHash } from "../../src/iphash";
+import { BOOTSTRAP_MAINTAINER, su, call, callJson, createFeedback, env, feedbackBody, login, randomIp, uniq } from "../helpers";
 
 describe("dev auth", () => {
   it("POST /v1/auth/dev is 404 when ENVIRONMENT=production (and for any other value)", async () => {
@@ -172,7 +172,7 @@ describe("rate limits → 429 + Retry-After", () => {
   it("read: 600 per 10 minutes per IP", async () => {
     // Seed the fixed-window counter to 595 (600 sequential requests could straddle a window boundary).
     const ip = randomIp();
-    const ipKey = (await sha256Hex(`cyw-feedback-ip:${ip}`)).slice(0, 32);
+    const ipKey = await ipHash(env.IP_HASH_SECRET!, ip);
     const start = Math.floor(Date.now() / 1000 / 600) * 600;
     await env.DB.prepare("INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 595)")
       .bind(`read:600:ip:${ipKey}`, start)
@@ -192,7 +192,7 @@ describe("bans and body limits", () => {
     const maint = await login("maintainer", BOOTSTRAP_MAINTAINER);
     const victim = await login();
     const fb = await createFeedback(victim);
-    expect((await callJson("POST", `/v1/admin/bans/${victim.login}`, { token: maint.token, body: { reason: "spam" } })).status).toBe(200);
+    expect((await callJson("POST", `/v1/admin/bans/${victim.user_id}`, { token: maint.token, headers: su(maint), body: { reason: "spam" } })).status).toBe(200);
     const writes = [
       callJson("POST", "/v1/feedback", { token: victim.token, body: feedbackBody() }),
       callJson("POST", `/v1/feedback/${fb.id}/vote`, { token: victim.token }),
@@ -208,7 +208,7 @@ describe("bans and body limits", () => {
       expect(r.body.error.code).toBe("banned");
     }
     expect((await callJson("GET", `/v1/feedback/${fb.id}`, { token: victim.token })).status).toBe(200);
-    await callJson("DELETE", `/v1/admin/bans/${victim.login}`, { token: maint.token });
+    await callJson("DELETE", `/v1/admin/bans/${victim.user_id}`, { token: maint.token, headers: su(maint) });
     expect((await callJson("POST", `/v1/feedback/${fb.id}/vote`, { token: victim.token })).status).toBe(200);
   });
 

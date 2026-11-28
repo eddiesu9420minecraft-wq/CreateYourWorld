@@ -133,6 +133,7 @@ mod tests {
         db.apps.insert(
             "pikara-science-studio".into(),
             InstalledApp {
+                source: Default::default(),
                 product_id: "pikara-science-studio".into(),
                 current: "v0.3.4".into(),
                 versions: vec![InstalledVersion {

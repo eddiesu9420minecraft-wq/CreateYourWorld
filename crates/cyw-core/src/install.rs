@@ -56,6 +56,9 @@ pub struct InstalledApp {
     /// Command-line tool: the user asked CYW to keep its binary on PATH (see `cli_path`).
     #[serde(default)]
     pub on_path: bool,
+    /// Where this app came from; fixed at install. Updates and verification use only this source.
+    #[serde(default)]
+    pub source: crate::source::Source,
 }
 
 impl InstalledApp {
@@ -71,7 +74,7 @@ pub struct InstalledDb {
 }
 
 pub fn product_dir(apps_root: &Path, product_id: &str) -> PathBuf {
-    apps_root.join(sanitize_component(product_id))
+    apps_root.join(crate::source::fs_key(product_id))
 }
 
 /// Install `file` (already downloaded and verified) as version `tag` of `product_id`.

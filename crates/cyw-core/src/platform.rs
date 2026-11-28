@@ -222,6 +222,7 @@ mod tests {
     #[test]
     fn heuristics_pick_arch() {
         let p = crate::catalog::Product {
+            source: Default::default(),
             id: "x".into(), legacy_ids: vec![], name: "x".into(), tagline: String::new(), description: String::new(), repo: None, glyph: None,
             assets: Default::default(), ignore_assets: vec![], minisign_public_key: None,
             category: Default::default(), cli: None, default_channel: None, plugin_index: None,

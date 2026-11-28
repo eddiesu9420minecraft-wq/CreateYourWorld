@@ -1,5 +1,5 @@
 // GitHub Issues two-way sync: link (create issue), webhook (comments, close/reopen, release.published).
-import { requireWriter, roleOf } from "../auth";
+import { requireWriter, rolesOf } from "../auth";
 import { verifyGitHubSignature } from "../crypto";
 import { products } from "../env";
 import * as gh from "../github";
@@ -34,6 +34,9 @@ export function issueBody(fb: FeedbackRow): string {
 export async function linkGitHub(c: Ctx) {
   const p = requireWriter(c.principal, "developer");
   const fb = await getFeedback(c.env, c.params.id);
+  if (fb.board !== "official" || fb.visibility !== "public") {
+    throw new ApiError(400, "not_supported", "Only public feedback on the official board can be synced to GitHub");
+  }
   if (fb.github_number !== null) throw new ApiError(409, "already_linked", "Feedback is already linked to an issue");
   const product = products(c.env)[fb.product];
   if (!product) throw new ApiError(400, "invalid_body", "Product has no repository configured");
@@ -152,7 +155,12 @@ export async function webhook(c: Ctx) {
 
   if (event === "release" && action === "published") {
     // Only a release published by a maintainer counts (agents and other accounts are ignored).
-    if (!sender || (await roleOf(c.env, sender.toLowerCase())) !== "maintainer") {
+    const senderUser = sender
+      ? await c.env.DB.prepare("SELECT id FROM users WHERE lower(github_login) = lower(?) AND github_id IS NOT NULL AND deleted_at IS NULL")
+          .bind(sender)
+          .first<{ id: string }>()
+      : null;
+    if (!senderUser || !(await rolesOf(c.env, senderUser.id)).has("official_maintainer")) {
       return json({ ok: true, ignored: "sender_not_maintainer" });
     }
     const productEntry = Object.values(products(c.env)).find((p) => repo && p.repo.toLowerCase() === repo.toLowerCase());
@@ -166,15 +174,12 @@ export async function webhook(c: Ctx) {
       const n = Number(m[1]);
       if (!numbers.includes(n)) numbers.push(n);
     }
-    const senderUser = await c.env.DB.prepare("SELECT id FROM users WHERE login_lc = ?")
-      .bind(sender.toLowerCase())
-      .first<{ id: string }>();
     const r = await recordRelease(c.env, {
       product: productEntry.id,
       version: normalizeText(version).slice(0, 64),
       url,
       numbers: numbers.slice(0, 200),
-      actorUserId: senderUser?.id ?? null,
+      actorUserId: senderUser.id,
     });
     return json({ ok: true, ...r });
   }

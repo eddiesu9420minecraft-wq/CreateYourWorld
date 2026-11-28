@@ -29,9 +29,17 @@ fs4 = { version = "0.13", features = ["sync"] }
 pikara-secure = { path = "../pikara-secure" }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 url = "2"
+# CYW Account refresh token: OS credential store only (Windows Credential Manager, macOS Keychain, Secret Service)
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Security_Cryptography"] }
 
+[build-dependencies]
+serde_json = "1"
+
 [dev-dependencies]
+# test-only minisign signer (CE trust isolation tests); never used by the app
+ed25519-dalek = "2"
+blake2 = "0.10"

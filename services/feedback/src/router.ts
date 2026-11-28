@@ -10,7 +10,7 @@ export interface Ctx {
   url: URL;
   params: Record<string, string>;
   principal: Principal;
-  /** SHA-256 based key of the client IP (never the raw IP). */
+  /** ip_h: daily-rotating HMAC of the client IP (never the raw IP). */
   ipKey: string;
 }
 
@@ -21,7 +21,7 @@ export interface Route {
   path: string;
   handler: Handler;
   /** Rate-limit bucket. Default: GET → read (per IP), other → write (per principal). "none" disables. */
-  bucket?: Bucket | "none";
+  bucket?: Bucket | Bucket[] | "none";
   /** Count the bucket per client IP instead of per principal. */
   perIp?: boolean;
 }

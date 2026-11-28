@@ -1,0 +1,28 @@
+#!/bin/sh
+# Create Your World pre-commit secret scan (opt-in; install with `node tools/hooks/install.mjs`).
+# Runs gitleaks on the staged changes with the repo's .gitleaks.toml. Never prints a secret in full.
+set -eu
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  cat >&2 <<'MSG'
+[pre-commit] gitleaks is not installed, so the secret scan cannot run. Commit blocked.
+
+Install gitleaks from an official source, then commit again:
+  Windows : winget install --id Gitleaks.Gitleaks -e
+  macOS   : brew install gitleaks
+  Linux   : https://github.com/gitleaks/gitleaks/releases (verify the checksums file)
+
+Fallback (weaker, no gitleaks needed):  node tools/hooks/scan-history.mjs --staged
+To remove this hook:                  node tools/hooks/install.mjs --uninstall
+MSG
+  exit 1
+fi
+
+# gitleaks >= 8.19 uses `gitleaks git --staged`; older versions use `gitleaks protect --staged`.
+if gitleaks git --help >/dev/null 2>&1; then
+  gitleaks git --pre-commit --staged --redact --config .gitleaks.toml --no-banner .
+else
+  gitleaks protect --staged --redact --config .gitleaks.toml --no-banner
+fi

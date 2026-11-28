@@ -69,6 +69,13 @@ pub struct JobInfo {
     pub expected_sha256: Option<String>,
     #[serde(default)]
     pub signature: Option<String>,
+    /// Source of the package, fixed when the job is created. Verification and installation use this,
+    /// never the UI mode at the time the job runs.
+    #[serde(default)]
+    pub source: crate::source::Source,
+    /// CE only: the reviewed author key the artifact must be signed with (from the verified index at enqueue).
+    #[serde(default)]
+    pub signer_key: Option<String>,
 }
 
 struct Slot {
@@ -170,7 +177,7 @@ fn emit(app: &App, info: &JobInfo) {
 fn part_path(core: &SharedCore, info: &JobInfo) -> PathBuf {
     core.paths.downloads.join(format!(
         "{}-{}-{}.part",
-        sanitize_component(&info.product_id),
+        crate::source::fs_key(&info.product_id),
         sanitize_component(&info.tag),
         sanitize_component(&info.asset.name)
     ))
@@ -199,7 +206,24 @@ pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option
         return Err(anyhow!("{} 已安裝；可在「已安裝」頁面切換", release.tag_name));
     }
     pikara_secure::net::check_url(&asset.url, pikara_secure::net::GITHUB_HOSTS)?;
-    let (sums_url, sig_url) = find_aux(&release, &asset.name);
+    let (mut sums_url, mut sig_url) = find_aux(&release, &asset.name);
+    let mut signer_key = None;
+    if product.source == crate::source::Source::Ce {
+        // CE: the signed index names the signature file and the author key; no SHA256SUMS lookup by name guessing
+        let repo = product.repo.clone().unwrap_or_default();
+        let st = core.ce.read().unwrap();
+        let idx = st.index.as_ref().ok_or_else(|| anyhow!("社群軟體索引尚未載入"))?;
+        let sw = idx.find(&product.id).ok_or_else(|| anyhow!("CE 軟體庫中沒有 {}", product.id))?;
+        let a = sw
+            .versions
+            .iter()
+            .find(|v| v.tag == release.tag_name)
+            .and_then(|v| v.assets.iter().find(|a| a.name == asset.name))
+            .ok_or_else(|| anyhow!("CE 索引中找不到 {}", asset.name))?;
+        sums_url = None;
+        sig_url = Some(crate::ce::asset_url(&repo, &release.tag_name, &a.signature));
+        signer_key = product.minisign_public_key.clone();
+    }
     let id = core.jobs.next_id.fetch_add(1, Ordering::SeqCst);
     let info = JobInfo {
         id,
@@ -221,6 +245,8 @@ pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option
         finished_at: None,
         expected_sha256: None,
         signature: None,
+        source: product.source,
+        signer_key,
     };
     {
         let mut slots = core.jobs.slots.lock().unwrap();
@@ -308,6 +334,8 @@ pub fn enqueue_self_update(core: &SharedCore, app: &App, version: &str, entry: &
         finished_at: None,
         expected_sha256: Some(entry.sha256.clone()),
         signature: Some(entry.signature.clone()),
+        source: crate::source::Source::Official,
+        signer_key: None,
     };
     {
         let mut slots = core.jobs.slots.lock().unwrap();
@@ -404,7 +432,14 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
     if info.purpose == "self-update" {
         return finish_self_update(core, app, &info, file).await;
     }
-    let product = core.product(&info.product_id)?.clone();
+    // the job's own source decides the trust root (not the current mode)
+    let product = match trusted_product(core, &info) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            return Err(End::Failed(format!("{e:#}")));
+        }
+    };
     let report = verify_download(core, &info, &product, &file).await?;
     core.jobs.with(id, true, |s| s.info.verification = Some(report.clone()));
     if report.any_failed() {
@@ -434,7 +469,11 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
             current: info.tag.clone(),
             versions: vec![],
             on_path: false,
+            source: info.source,
         });
+        if entry.source != info.source {
+            anyhow::bail!("{} 已以另一個來源安裝，拒絕覆蓋", info.product_id);
+        }
         entry.versions.retain(|v| v.tag != info.tag);
         entry.versions.push(InstalledVersion {
             tag: info.tag.clone(),
@@ -452,11 +491,43 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
     })
     .map_err(|e| End::Failed(format!("{e:#}")))?;
     let _ = std::fs::remove_file(&file);
+    if info.source == crate::source::Source::Ce {
+        crate::ce::report_download(core, &info.product_id, &info.tag).await;
+    }
 
     if core.settings.read().unwrap().launch_after_install {
         let _ = crate::hub::launch_current(core, &info.product_id);
     }
     Ok(())
+}
+
+/// The package to verify a job against, chosen by the job's recorded source:
+/// * official → the bundled catalog entry (its own catalog key, if any); never a CE key;
+/// * ce → the verified CE index entry; the signature is mandatory and must come from the author key recorded at
+///   enqueue, which must still be the reviewed key in the current index (a rotated key needs a fresh download).
+pub fn trusted_product(core: &crate::hub::Core, info: &JobInfo) -> anyhow::Result<crate::catalog::Product> {
+    let p = core.product_for(&info.product_id, info.source)?;
+    match info.source {
+        crate::source::Source::Official => {
+            if info.signer_key.is_some() {
+                anyhow::bail!("官方軟體的下載工作不可指定其他簽章金鑰");
+            }
+        }
+        crate::source::Source::Ce => {
+            let key = p.minisign_public_key.as_deref().ok_or_else(|| anyhow!("CE 軟體缺少作者金鑰"))?;
+            let recorded = info.signer_key.as_deref().ok_or_else(|| anyhow!("CE 下載工作缺少作者金鑰紀錄"))?;
+            if !pikara_secure::keys::same_key(key, recorded) {
+                anyhow::bail!("作者金鑰已變更，請重新下載");
+            }
+            if pikara_secure::keys::same_key(key, pikara_secure::keys::PIKARA_RELEASE_PUBKEY) {
+                anyhow::bail!("CE 軟體不可使用 Pikara 官方金鑰");
+            }
+            if info.sig_url.is_none() {
+                anyhow::bail!("CE 軟體必須附有作者簽章");
+            }
+        }
+    }
+    Ok(p)
 }
 
 /// SHA-256 + minisign (compiled-in Pikara key) in one streaming pass; neither can be skipped.

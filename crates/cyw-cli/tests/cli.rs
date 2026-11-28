@@ -176,3 +176,42 @@ fn network_install_run_exit_code_plugins_remove() {
     assert!(e.run(&["--yes", "remove", "runX"]).status.success());
     assert_eq!(json(&e.run(&["--json", "list", "installed"]))["installed"], serde_json::json!([]));
 }
+
+#[test]
+fn mode_switch_persists_and_keeps_other_settings() {
+    let e = Env::new("mode");
+    // a pre-existing setting and an installed CE + official record must survive switching
+    std::fs::write(e.dir.join("settings.json"), r#"{"maxConcurrentDownloads":3,"keepPreviousVersions":2}"#).unwrap();
+    let st = json(&e.run(&["--json", "mode", "status"]));
+    assert_eq!(st["mode"], "official", "first launch defaults to official: {st}");
+    let o = e.run(&["--json", "mode", "ce"]);
+    assert!(o.status.success(), "{}", s(&o.stderr));
+    assert_eq!(json(&o)["mode"], "ce");
+    // a new process (as the GUI would) reads the same choice
+    assert_eq!(json(&e.run(&["--json", "mode", "status"]))["mode"], "ce");
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(e.dir.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["mode"], "ce");
+    assert_eq!(saved["maxConcurrentDownloads"], 3);
+    assert_eq!(saved["keepPreviousVersions"], 2);
+    // CE mode without a verified CE index: listing says so instead of showing official software as community software
+    let l = json(&e.run(&["--json", "list", "software"]));
+    assert!(l["software"].as_array().unwrap().iter().all(|r| r["source"] == "ce"), "{l}");
+    assert_eq!(json(&e.run(&["--json", "mode", "official"]))["mode"], "official");
+    let l = json(&e.run(&["--json", "list", "software"]));
+    assert!(l["software"].as_array().unwrap().iter().all(|r| r["source"] == "official"));
+    // invalid mode is a usage error
+    assert_eq!(e.run(&["mode", "community"]).status.code(), Some(2));
+}
+
+#[test]
+fn legal_documents_can_be_read_but_never_accepted_from_the_cli() {
+    let e = Env::new("legal");
+    let l = json(&e.run(&["--json", "--yes", "legal"]));
+    assert!(l["docs"].is_array());
+    for d in l["docs"].as_array().unwrap() {
+        assert_eq!(d["status"], "draft", "documents are drafts until the Owner approves them");
+        let shown = e.run(&["--yes", "legal", d["doc"].as_str().unwrap()]);
+        assert!(shown.status.success());
+    }
+    assert!(!e.dir.join("legal").join("consents.json").exists(), "no consent is ever recorded by the CLI, even with --yes");
+}

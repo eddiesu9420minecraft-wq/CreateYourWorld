@@ -42,6 +42,9 @@ pub struct Product {
     /// HTTPS URL of the signed plugin index (`plugins.json` + `plugins.json.sig`), if the software has plugins.
     #[serde(default)]
     pub plugin_index: Option<String>,
+    /// Official (bundled catalog) or CE (built from the verified community index). Never from the UI mode.
+    #[serde(default)]
+    pub source: crate::source::Source,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -80,12 +83,37 @@ pub struct AssetRule {
 }
 
 pub fn load() -> Vec<Product> {
-    serde_json::from_str(include_str!("../catalog/products.json"))
-        .expect("bundled catalog/products.json must be valid")
+    let c: Vec<Product> = serde_json::from_str(include_str!("../catalog/products.json")).expect("bundled catalog/products.json must be valid");
+    official_only(c).expect("bundled catalog must contain official products only")
+}
+
+/// The official catalog can only hold official entries: no CE source, no `ce:` ids.
+pub fn official_only(c: Vec<Product>) -> Result<Vec<Product>, String> {
+    for p in &c {
+        if p.source != crate::source::Source::Official || crate::source::looks_ce(&p.id) || p.legacy_ids.iter().any(|l| crate::source::looks_ce(l)) {
+            return Err(format!("{} is not an official product", p.id));
+        }
+    }
+    Ok(c)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn official_catalog_refuses_ce_entries() {
+        let mut c = super::load();
+        let mut ce = c[0].clone();
+        ce.id = "ce:alice/Hello".into();
+        c.push(ce);
+        assert!(super::official_only(c.clone()).is_err());
+        let mut c = super::load();
+        c[0].source = crate::source::Source::Ce;
+        assert!(super::official_only(c).is_err());
+        let json = r#"[{"id":"X1","name":"X","tagline":"","description":"","source":"ce"}]"#;
+        let parsed: Vec<super::Product> = serde_json::from_str(json).unwrap();
+        assert!(super::official_only(parsed).is_err());
+    }
+
     #[test]
     fn catalog_parses() {
         let c = super::load();

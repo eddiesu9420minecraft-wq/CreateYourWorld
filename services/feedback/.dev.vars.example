@@ -1,5 +1,14 @@
 # Copy to .dev.vars for `npm run dev` (local only). Never commit .dev.vars.
-# These are SECRETS in production (set with `wrangler secret put` only after the user approves deployment).
-# For a local run they can stay as harmless dummy values; GitHub calls will then fail cleanly.
+# In production these are SECRETS, set with `wrangler secret put` only after the user approves deployment.
+# All values below are harmless local placeholders; GitHub and Resend calls fail cleanly with them.
 GITHUB_TOKEN=dummy-local-token
 GITHUB_WEBHOOK_SECRET=dummy-local-webhook-secret
+RESEND_API_KEY=
+# Cloudflare's published always-pass Turnstile TEST secret (pairs with the dev test site key).
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+IP_HASH_SECRET=local-dev-ip-hash-secret
+TOTP_ENCRYPTION_KEY=local-dev-totp-key
+# Empty → unsigned (clients treat unsigned manifests / indexes as untrusted).
+# For a signed local run, generate a THROWAWAY key: node test/tools/minisign.mjs keygen
+OFFICIAL_LEGAL_SIGNING_KEY=
+CE_ROOT_SIGNING_KEY=

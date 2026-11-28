@@ -1,6 +1,6 @@
 // GitHub OAuth device flow with a mocked GitHub: start, pending, slow_down, success, errors.
 import { describe, expect, it } from "vitest";
-import { callJson, jsonRes, mockGitHub, uniq } from "../helpers";
+import { callJson, env, jsonRes, login, mockGitHub, uniq } from "../helpers";
 
 describe("device flow", () => {
   it("start → pending → slow_down → success; the GitHub user token is never returned or stored", async () => {
@@ -52,27 +52,54 @@ describe("device flow", () => {
     expect(p2.status).toBe(202);
     expect(p2.body).toEqual({ pending: true, interval: 10 });
 
-    const ok = await callJson("POST", "/v1/auth/token", { body: { device_code: "dev-code-123", interval: 10 } });
+    // GitHub sign-in only works for an account that linked this GitHub id first
+    const unlinked = await callJson("POST", "/v1/auth/token", { body: { device_code: "dev-code-123", interval: 10 } });
+    expect(unlinked.status).toBe(404);
+    expect(unlinked.body.error.code).toBe("github_not_linked");
+    const acct = await login("user", uniq("acct"), { github_login: ghLogin, github_id: ghId });
+
+    const ok = await callJson("POST", "/v1/auth/github/poll", { body: { device_code: "dev-code-123", interval: 10, device_name: "Laptop", platform: "windows" } });
     expect(ok.status).toBe(200);
-    expect(typeof ok.body.session).toBe("string");
-    expect(ok.body.session).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(ok.body.expires_at).toBeGreaterThan(Date.now() / 1000 + 29 * 86400);
-    expect(ok.body.user).toEqual({ login: ghLogin, role: "user", avatar_url: "https://avatars.example/u.png" });
+    expect(ok.body.access_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(ok.body.refresh_token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(ok.body.expires_in).toBe(900);
+    expect(ok.body.user).toMatchObject({ user_id: acct.user_id, github: { github_id: ghId, login: ghLogin } });
     expect(JSON.stringify(ok.body)).not.toContain(USER_TOKEN);
     const tokenCall = calls.find((c) => c.url.endsWith("/access_token"))!;
     expect(tokenCall.body.grant_type).toBe("urn:ietf:params:oauth:grant-type:device_code");
 
-    const me = await callJson("GET", "/v1/me", { token: ok.body.session });
-    expect(me.body.user).toEqual({ login: ghLogin, github_id: ghId, role: "user", avatar_url: "https://avatars.example/u.png" });
+    const me = await callJson("GET", "/v1/me", { token: ok.body.access_token });
+    expect(me.body.user).toMatchObject({ user_id: acct.user_id, github_id: ghId, role: "user" });
 
-    // nothing in D1 contains the GitHub user token or the raw session token
-    const { env } = await import("cloudflare:test");
+    // nothing in D1 contains the GitHub user token or the raw access / refresh tokens
     const dump = JSON.stringify([
       (await env.DB.prepare("SELECT * FROM users").all()).results,
       (await env.DB.prepare("SELECT * FROM sessions").all()).results,
+      (await env.DB.prepare("SELECT * FROM refresh_tokens").all()).results,
     ]);
     expect(dump).not.toContain(USER_TOKEN);
-    expect(dump).not.toContain(ok.body.session);
+    expect(dump).not.toContain(ok.body.access_token);
+    expect(dump).not.toContain(ok.body.refresh_token);
+  });
+
+  it("linking GitHub to the signed-in account (token discarded) and the taken case", async () => {
+    const ghId = Math.floor(Math.random() * 1e9) + 5;
+    const ghLogin = uniq("ghl");
+    mockGitHub((c) => {
+      if (c.url.endsWith("/access_token")) return jsonRes({ access_token: "gho_" + "Y".repeat(36) });
+      if (c.url === "https://api.github.com/user") return jsonRes({ id: ghId, login: ghLogin, avatar_url: null, created_at: "2016-01-01T00:00:00Z" });
+      return jsonRes({}, 404);
+    });
+    const a = await login("user");
+    const r = await callJson("POST", "/v1/account/github/poll", { token: a.token, body: { device_code: "x" } });
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ github_id: ghId, login: ghLogin });
+    const me = await callJson("GET", "/v1/account/me", { token: a.token });
+    expect(me.body.user.github).toEqual({ github_id: ghId, login: ghLogin });
+    const b = await login("user");
+    const taken = await callJson("POST", "/v1/account/github/poll", { token: b.token, body: { device_code: "x" } });
+    expect(taken.status).toBe(409);
+    expect(taken.body.error.code).toBe("github_taken");
   });
 
   it("expired_token and access_denied → 400", async () => {

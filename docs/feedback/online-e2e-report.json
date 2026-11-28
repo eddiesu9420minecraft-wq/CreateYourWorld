@@ -1,0 +1,628 @@
+{
+ "passed": 58,
+ "failed": 0,
+ "checks": [
+  {
+   "name": "online service configured (local)",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "configured": true,
+     "base": "http://127.0.0.1:8787",
+     "signedIn": false,
+     "user": null,
+     "storage": "keychain",
+     "error": null
+    }
+   }
+  },
+  {
+   "name": "refresh token storage is the OS credential store",
+   "pass": true,
+   "detail": "keychain"
+  },
+  {
+   "name": "starts in official mode",
+   "pass": true
+  },
+  {
+   "name": "legal documents are bundled drafts",
+   "pass": true,
+   "detail": [
+    "community",
+    "developer",
+    "notices",
+    "privacy",
+    "publishing",
+    "security",
+    "terms"
+   ]
+  },
+  {
+   "name": "registration refused without accepting the privacy policy",
+   "pass": true,
+   "detail": {
+    "err": "必須閱讀並同意：privacy"
+   }
+  },
+  {
+   "name": "registration refused for a document the user did not see (hash mismatch)",
+   "pass": true,
+   "detail": {
+    "err": "條款 privacy 0.1.0-draft 與本機版本不符，請重新閱讀"
+   }
+  },
+  {
+   "name": "registration accepted (no account enumeration: generic answer)",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "status": "check_email"
+    }
+   }
+  },
+  {
+   "name": "login refused before email verification",
+   "pass": true,
+   "detail": {
+    "err": "Verify your email address first（email_unverified）"
+   }
+  },
+  {
+   "name": "verification mail delivered (dev mailbox)",
+   "pass": true,
+   "detail": "請在 Create Your World 中輸入以下驗證碼以完成註冊（24 小時內有效）：\n\nc9QDVqbjUw8yCjuXik7turQzuJNs4accSaw_2DS_Noo\n\n或開啟：http://127.0.0.1:8787/v1/account/verify-email?token=c9QDVqbjUw8yCjuXik7turQzuJNs4accSaw_2DS_Noo\n\n如果不是你本人"
+  },
+  {
+   "name": "email verified",
+   "pass": true,
+   "detail": {
+    "status": 200,
+    "body": {
+     "verified": true
+    }
+   }
+  },
+  {
+   "name": "wrong password refused",
+   "pass": true,
+   "detail": {
+    "err": "Email or password is wrong（invalid_credentials）"
+   }
+  },
+  {
+   "name": "login works",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "kind": "signedIn",
+     "user": {
+      "avatar_url": null,
+      "badges": [],
+      "bio": null,
+      "created_at": 1795879024,
+      "developer": null,
+      "email": "e2e-1795879023964@example.test",
+      "email_verified": true,
+      "github": null,
+      "homepage": null,
+      "nickname": "E2E 使用者",
+      "roles": [],
+      "twofa": false,
+      "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+     }
+    }
+   }
+  },
+  {
+   "name": "consent recorded locally with version + hash + time",
+   "pass": true,
+   "detail": [
+    {
+     "doc": "terms",
+     "version": "0.1.0-draft",
+     "sha256": "5aac403428408d792b621ae957cebdb564f53c7e64ab159b22910e66252e99a5",
+     "language": "zh-TW",
+     "scope": "official",
+     "status": "draft",
+     "accepted_at": 1795879024,
+     "method": "gui-checkbox"
+    },
+    {
+     "doc": "privacy",
+     "version": "0.1.0-draft",
+     "sha256": "1bf82e05f6b222709239b336f32d95f872a97ef1a61c22b9fb0222bf134914c0",
+     "language": "zh-TW",
+     "scope": "official",
+     "status": "draft",
+     "accepted_at": 1795879024,
+     "method": "gui-checkbox"
+    }
+   ]
+  },
+  {
+   "name": "account has an immutable ULID user id",
+   "pass": true,
+   "detail": {
+    "avatar_url": null,
+    "badges": [],
+    "bio": null,
+    "created_at": 1795879024,
+    "developer": null,
+    "email": "e2e-1795879023964@example.test",
+    "email_verified": true,
+    "github": null,
+    "homepage": null,
+    "nickname": "E2E 使用者",
+    "roles": [],
+    "twofa": false,
+    "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+   }
+  },
+  {
+   "name": "public profile never contains email",
+   "pass": true,
+   "detail": {
+    "user_id": "01M8HBPDF4WT8DANRWX32MZGMA",
+    "nickname": "E2E 使用者",
+    "avatar_url": null,
+    "bio": null,
+    "homepage": null,
+    "badges": [],
+    "developer": null
+   }
+  },
+  {
+   "name": "recipient is shown before writing",
+   "pass": true,
+   "detail": "Create Your World.\nFree Forever.\n首頁\n所有應用程式\n已安裝應用程式\n更新管理\n下載管理\n共用運行環境\n反饋中心\n帳號\n法律與隱私\n設定\n— by pikara™\n官方\n社群 CE\nE2E 使用者\nWindows · x64\n反饋中心\n\n回報問題、提出建議，並追蹤處理進度。上傳前一定會先讓你預覽並確認內容與收件者。\n\nE2E 使用者\n新增反饋\n已連線到本機開發用線上服務：http://127.0.0.1:8787\n全部反饋\n我的反饋\n通知\n所有軟體\nCreate Your World\nPikara Science Studio\nrunX\n所有類別\nBug 回報\n"
+  },
+  {
+   "name": "preview shown with recipient",
+   "pass": true,
+   "detail": "Create Your World.\nFree Forever.\n首頁\n所有應用程式\n已安裝應用程式\n更新管理\n下載管理\n共用運行環境\n反饋中心\n帳號\n法律與隱私\n設定\n— by pikara™\n官方\n社群 CE\nE2E 使用者\nWindows · x64\n反饋中心\n\n回報問題、提出建議，並追蹤處理進度。上傳前一定會先讓你預覽並確認內容與收件者。\n\nE2E 使用者\n新增反饋\n已連線到本機開發用線上服務：http://127.0.0.1:8787\n全部反饋\n我的反饋\n通知\n所有軟體\nCreate Your World\nPikara Science Studio\nrunX\n所有類別\nBug 回報\n功能建議\n效能問題\n相容性問題\n一般反饋\n進行中的\n所有狀態\n待處理\n已確認\n處理中\n已修復（待發布）\n已發布修復\n已關閉\n最新\n最多票\n最近更新\n0\nE2E: CYW crashes when pa"
+  },
+  {
+   "name": "preview hides secrets",
+   "pass": true
+  },
+  {
+   "name": "consent text names the recipient",
+   "pass": true,
+   "detail": "我已檢查以上內容，同意將它們上傳並交給「Pikara 官方團隊」。標題與內容（不含附件與環境資訊）會公開顯示。"
+  },
+  {
+   "name": "confirm disabled before ticking consent",
+   "pass": true
+  },
+  {
+   "name": "feedback submitted",
+   "pass": true
+  },
+  {
+   "name": "stored on the official board, redacted",
+   "pass": true,
+   "detail": {
+    "author": {
+     "avatar_url": null,
+     "login": "E2E 使用者",
+     "nickname": "E2E 使用者",
+     "role": "user",
+     "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+    },
+    "board": "official",
+    "category": "bug",
+    "comments": 0,
+    "created_at": 1795879026,
+    "fixed_in": null,
+    "github": null,
+    "id": "6c3d0557-e1dc-47a2-a2e1-c46a98461dc2",
+    "my_vote": false,
+    "number": 3,
+    "product": "CreateYourWorld",
+    "resolution": null,
+    "status": "open",
+    "title": "E2E: CYW crashes when password=[REDACTED:token] is in the log",
+    "updated_at": 1795879026,
+    "visibility": "public",
+    "votes": 0
+   }
+  },
+  {
+   "name": "security report preview",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "id": "pf23cd3d6c110dc21",
+     "sha256": "b30a2a3553d2db31f20161b39321ba18f9cadf45103f8a8f3d7af856112a17f9",
+     "endpoint": "http://127.0.0.1:8787/v1/feedback",
+     "payload": {
+      "board": "official",
+      "body": "Details only for maintainers, reproduction attached",
+      "category": "bug",
+      "consent": {
+       "content": true,
+       "environment": false,
+       "preview_sha256": "b30a2a3553d2db31f20161b39321ba18f9cadf45103f8a8f3d7af856112a17f9"
+      },
+      "environment": null,
+      "product": "runX",
+      "title": "Security: path traversal in runX",
+      "visibility": "security",
+      "website": ""
+     },
+     "redactions": {},
+     "attachments": [],
+     "warnings": [],
+     "recipient": {
+      "board": "official",
+      "label": "Pikara 官方團隊",
+      "members": [],
+      "visibilityNote": "公開回報所有人都看得到；安全性回報只有你與官方維護者看得到。"
+     }
+    }
+   }
+  },
+  {
+   "name": "security report submitted",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "feedback": {
+      "assignee": null,
+      "attachments": [],
+      "author": {
+       "avatar_url": null,
+       "login": "E2E 使用者",
+       "nickname": "E2E 使用者",
+       "role": "user",
+       "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+      },
+      "board": "official",
+      "body": "Details only for maintainers, reproduction attached",
+      "category": "bug",
+      "comments": 0,
+      "created_at": 1795879027,
+      "duplicate_of": null,
+      "environment": null,
+      "events": [],
+      "fixed_in": null,
+      "github": null,
+      "id": "7d6ca692-828f-4c10-91f3-f476c7d8110f",
+      "labels": [],
+      "my_vote": false,
+      "number": 4,
+      "product": "runX",
+      "resolution": null,
+      "status": "open",
+      "subscribed": true,
+      "title": "Security: path traversal in runX",
+      "updated_at": 1795879027,
+      "visibility": "security",
+      "votes": 0
+     },
+     "serverRedactions": 0,
+     "attachments": [],
+     "attachmentErrors": []
+    }
+   }
+  },
+  {
+   "name": "security report invisible to the public",
+   "pass": true,
+   "detail": [
+    "E2E: CYW crashes when password=[REDACTED:token] is in the log",
+    "E2E: CYW crashes when password=[REDACTED:token] is in the log"
+   ]
+  },
+  {
+   "name": "plain user can't change status",
+   "pass": true,
+   "detail": {
+    "err": "Only this board's staff can do this（forbidden）"
+   }
+  },
+  {
+   "name": "plain user can't read admin abuse data",
+   "pass": true,
+   "detail": {
+    "err": "Requires role maintainer（forbidden）"
+   }
+  },
+  {
+   "name": "plain user can't review CE submissions",
+   "pass": true,
+   "detail": {
+    "err": "Requires role ce_reviewer（forbidden）"
+   }
+  },
+  {
+   "name": "bridge can't create feedback without the preview flow",
+   "pass": true,
+   "detail": {
+    "err": "此操作必須經過專用的確認流程"
+   }
+  },
+  {
+   "name": "official runX download queued",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "jobId": 1,
+     "switchedTo": null,
+     "deferred": false
+    }
+   }
+  },
+  {
+   "name": "community terms shown on first CE switch",
+   "pass": true,
+   "detail": "Create Your World.\nFree Forever.\n首頁\n所有應用程式\n已安裝應用程式\n更新管理\n下載管理\n1\n共用運行環境\n反饋中心\n帳號\n法律與隱私\n設定\n— by pikara™\n切換到 CYW-CE 社群模式\nCE 模式會顯示第三方作者發布的社群軟體。第一次切換前，請閱讀並同意社群守則。這不會影響已安裝軟體的啟動、更新與離線使用；取消就會留在官方模式。\n繁體中文\n简体中文\nEnglish\n社群守則\n版本 0.1.0-draft\ndraft / 草稿／待人工審核\nSHA-256 d1b3ee47753e…\n> **草稿／待人工審核（版本 0.1.0-draft）**\n> 本"
+  },
+  {
+   "name": "community terms checkbox starts unticked",
+   "pass": true
+  },
+  {
+   "name": "mode is CE after accepting",
+   "pass": true
+  },
+  {
+   "name": "download job kept its official source after the switch",
+   "pass": true,
+   "detail": "verifying"
+  },
+  {
+   "name": "CLI sees the GUI's mode",
+   "pass": true
+  },
+  {
+   "name": "CE index verified with the CE root (signed, sequence ≥ 1)",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "rootConfigured": true,
+     "loaded": true,
+     "sequence": 1,
+     "packages": 0,
+     "error": null,
+     "dropped": []
+    }
+   }
+  },
+  {
+   "name": "CE home is labelled as community software",
+   "pass": true
+  },
+  {
+   "name": "GUI follows `cyw mode official` live (no restart)",
+   "pass": true
+  },
+  {
+   "name": "official job finished and verified against its own source",
+   "pass": true,
+   "detail": null
+  },
+  {
+   "name": "installed runX recorded as official",
+   "pass": true,
+   "detail": "official"
+  },
+  {
+   "name": "CLI lists runX with source official",
+   "pass": true,
+   "detail": {
+    "installed": [
+     {
+      "current": "v0.1.0-alpha",
+      "launch": "D:\\t\\cyw-online\\data\\apps\\runX\\v0.1.0-alpha\\runxc-0.1.0-alpha-x86_64-windows\\runxc.exe",
+      "onPath": false,
+      "package": "runX",
+      "source": "official",
+      "verification": {
+       "checksumFile": {
+        "detail": "與 SHA256SUMS 相符",
+        "status": "passed"
+       },
+       "githubDigest": {
+        "detail": "與 GitHub 記錄的 SHA-256 相符",
+        "status": "passed"
+       },
+       "sha256": "348c7ea056eb7d94b04c9a284097bc0263da2e078e856011e95c2fc9fc478276",
+       "signature": {
+        "detail": "minisign 簽章有效",
+        "status": "passed"
+       }
+      },
+      "versions": [
+       "v0.1.0-alpha"
+      ]
+     }
+    ],
+    "ok": true
+   }
+  },
+  {
+   "name": "developer + publishing agreements accepted explicitly",
+   "pass": true,
+   "detail": {
+    "ok": [
+     {
+      "doc": "developer",
+      "version": "0.1.0-draft",
+      "sha256": "bb344da86be3be13278685d5549b383e450a13575981f64f50d1187b79c06fda",
+      "language": "zh-TW",
+      "scope": "ce",
+      "status": "draft",
+      "accepted_at": 1795879030,
+      "method": "gui-checkbox"
+     },
+     {
+      "doc": "publishing",
+      "version": "0.1.0-draft",
+      "sha256": "02338bb317017915f8e8ef9d8f0c8e732c35aa968c638dc310d0b8a5e51a628b",
+      "language": "zh-TW",
+      "scope": "ce",
+      "status": "draft",
+      "accepted_at": 1795879030,
+      "method": "gui-checkbox"
+     }
+    ]
+   }
+  },
+  {
+   "name": "reserved namespace refused",
+   "pass": true,
+   "detail": {
+    "err": "this namespace is reserved（invalid_namespace）"
+   }
+  },
+  {
+   "name": "developer profile created",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "developer": {
+      "created_at": 1795879030,
+      "developer_id": "3aeb64c9-8a53-46a9-9b36-d01794d2cdf7",
+      "display_name": "E2E Dev",
+      "key": {
+       "approved": null,
+       "pending": null
+      },
+      "namespace": "e2emx0k08qy"
+     }
+    }
+   }
+  },
+  {
+   "name": "key change needs step-up",
+   "pass": true,
+   "detail": {
+    "err": "Confirm your password first (X-Step-Up)（step_up_required）"
+   }
+  },
+  {
+   "name": "step-up with password",
+   "pass": true,
+   "detail": {
+    "ok": null
+   }
+  },
+  {
+   "name": "author key submitted for review",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "key": {
+      "key_id": "B3E36DF930B32724",
+      "status": "pending_review",
+      "usable": false
+     }
+    }
+   }
+  },
+  {
+   "name": "CE software draft created with namespaced id",
+   "pass": true,
+   "detail": {
+    "ok": {
+     "software": {
+      "categories": [],
+      "created_at": 1795879031,
+      "description": "e2e test software",
+      "feedback": {
+       "mode": "cyw",
+       "url": null
+      },
+      "homepage": null,
+      "id": "ce:e2emx0k08qy/HelloE2E",
+      "kind": "app",
+      "license": "MIT",
+      "name": "HelloE2E",
+      "namespace": "e2emx0k08qy",
+      "ownership": {
+       "file": {
+        "content": {
+         "nonce": "h6hitkz33xgbyx5tjsvuwmn8",
+         "user_id": "01M8HBPDF4WT8DANRWX32MZGMA"
+        },
+        "path": ".cyw-ce/owner.json"
+       },
+       "method": null,
+       "verified": false,
+       "verified_at": null
+      },
+      "repo": "example-e2e/hello",
+      "security": {
+       "contact_url": null,
+       "private_reports": true
+      },
+      "status": "draft",
+      "tagline": "e2e",
+      "templates": {},
+      "updated_at": 1795879031
+     }
+    }
+   }
+  },
+  {
+   "name": "CE software can't take an official product name",
+   "pass": true,
+   "detail": {
+    "err": "security.private_reports must be true（invalid_body）"
+   }
+  },
+  {
+   "name": "submission refused before ownership/key/release verification passes (reasons shown)",
+   "pass": true,
+   "detail": {
+    "err": "Verify repository ownership first（ownership_unverified）"
+   }
+  },
+  {
+   "name": "a developer without ce_reviewer can't open the review queue",
+   "pass": true,
+   "detail": {
+    "err": "Requires role ce_reviewer（forbidden）"
+   }
+  },
+  {
+   "name": "privacy center lists documents and consent records",
+   "pass": true
+  },
+  {
+   "name": "data inventory compiled in",
+   "pass": true,
+   "detail": 11298
+  },
+  {
+   "name": "data export written to Downloads",
+   "pass": true,
+   "detail": {
+    "ok": "C:\\Users\\<user>\\Downloads\\cyw-account-export-1795879032.json"
+   }
+  },
+  {
+   "name": "telemetry (anonymous download counts) is off by default",
+   "pass": true
+  },
+  {
+   "name": "unsigned official terms update refused (needs the Pikara key)",
+   "pass": true,
+   "detail": {
+    "err": "條款清單簽章無效：數位簽章驗證失敗：簽章格式錯誤：Invalid encoding in minisign data"
+   }
+  },
+  {
+   "name": "signed out",
+   "pass": true
+  },
+  {
+   "name": "no console errors",
+   "pass": true,
+   "detail": []
+  }
+ ],
+ "errors": []
+}

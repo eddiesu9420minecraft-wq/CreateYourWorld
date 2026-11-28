@@ -1,9 +1,70 @@
+# ---- build output ----
 node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
-*.log
-.DS_Store
-.tmp/
 src-tauri/binaries/
 crates/*/target/
+target/
+
+# ---- local scratch / logs ----
+.tmp/
+*.log
+.DS_Store
+Thumbs.db
+
+# ---- environment files and secrets (never commit; see docs/privacy/BACKUP_AND_ENVIRONMENTS.md) ----
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.minisign.key
+minisign.key
+secret.key
+secret_key*
+*.secret
+secrets/
+.secrets/
+id_rsa*
+id_ed25519*
+id_ecdsa*
+# Pikara signing material lives in %USERPROFILE%\.pikara\signing\ and GitHub Actions secrets only
+.pikara/
+
+
+# ---- Cloudflare / Wrangler local state (contains local D1 + R2 data) ----
+.wrangler/
+**/.wrangler/
+.mf/
+
+# ---- databases, backups, dumps, captures ----
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.d1
+*.bak
+*.backup
+*.dump
+*.sql.gz
+*.sql.age
+*.sql.gpg
+dump*.sql
+backup*.sql
+*-export.sql
+backups/
+dumps/
+*.har
+*.pcap
+*.pcapng

@@ -29,6 +29,13 @@ const PATHS: Record<string, string> = {
   lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
   task: "M9 5h10M9 12h10M9 19h10M4 5l1 1 2-2M4 12l1 1 2-2M4 19l1 1 2-2",
   comment: "M5 5h14v10H10l-4 3v-3H5z",
+  user: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 20c1.2-3.5 4.3-5.5 8-5.5s6.8 2 8 5.5",
+  legal: "M7 3h7l4 4v14H7zM14 3v4h4M10 11h5M10 14h5M10 17h3",
+  code: "M9 8l-4 4 4 4M15 8l4 4-4 4M13 6l-2 12",
+  key: "M8 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 13.5l8 7.5M16.5 18.5l2-2M14.5 16.5l2-2",
+  device: "M4 5h16v11H4zM9 20h6M12 16v4",
+  chart: "M4 20h16M7 16v-5M12 16V7M17 16v-8",
+  upload: "M12 20V9M7 14l5-5 5 5M5 4h14",
 };
 
 export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {

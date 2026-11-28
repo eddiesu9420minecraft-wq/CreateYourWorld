@@ -1,14 +1,17 @@
 // Shared data access and serialisation for feedback, users, events and notifications.
-import { effectiveRole, isDevPlus, type Principal } from "./auth";
-import type { Env } from "./env";
-import { products } from "./env";
+import { bootstrapMaintainers, products, type Env } from "./env";
+import { DELETED_NICKNAME, officialRole, type AccountRole, type Principal } from "./auth";
+import { boardAccess } from "./boards";
 import * as gh from "./github";
 import { ApiError } from "./http";
 import { now } from "./ratelimit";
 import type { Status } from "./validate";
 
+/** Public view of an account. Never contains email, IP or login data. `login` = nickname (phase-1 field). */
 export interface UserView {
+  user_id: string;
   login: string;
+  nickname: string;
   role: string;
   avatar_url: string | null;
 }
@@ -18,6 +21,7 @@ export interface FeedbackRow {
   number: number;
   product: string;
   category: string;
+  subcategory: string | null;
   title: string;
   body: string;
   body_hash: string;
@@ -35,6 +39,8 @@ export interface FeedbackRow {
   github_repo: string | null;
   github_number: number | null;
   github_url: string | null;
+  board: string;
+  visibility: "public" | "security";
   created_at: number;
   updated_at: number;
 }
@@ -45,24 +51,37 @@ export const viewerUserId = (p: Principal) => (p.kind === "user" ? p.user.id : n
 export async function loadUsers(env: Env, ids: Iterable<string | null | undefined>): Promise<Map<string, UserView>> {
   const unique = [...new Set([...ids].filter((x): x is string => typeof x === "string"))];
   const out = new Map<string, UserView>();
+  const boot = bootstrapMaintainers(env);
   for (let i = 0; i < unique.length; i += 90) {
     const chunk = unique.slice(i, i + 90);
-    const rows = await env.DB.prepare(
-      `SELECT u.id, u.login, u.login_lc, u.avatar_url, r.role AS db_role
-         FROM users u LEFT JOIN roles r ON r.login_lc = u.login_lc
-        WHERE u.id IN (${chunk.map(() => "?").join(",")})`,
-    )
-      .bind(...chunk)
-      .all<{ id: string; login: string; login_lc: string; avatar_url: string | null; db_role: string | null }>();
+    const ph = chunk.map(() => "?").join(",");
+    const [rows, roles] = await Promise.all([
+      env.DB.prepare(`SELECT id, login, nickname, avatar_url, deleted_at FROM users WHERE id IN (${ph})`)
+        .bind(...chunk)
+        .all<{ id: string; login: string; nickname: string | null; avatar_url: string | null; deleted_at: number | null }>(),
+      env.DB.prepare(`SELECT user_id, role FROM account_roles WHERE user_id IN (${ph})`)
+        .bind(...chunk)
+        .all<{ user_id: string; role: AccountRole }>(),
+    ]);
     for (const r of rows.results) {
-      out.set(r.id, { login: r.login, role: effectiveRole(env, r.login_lc, r.db_role), avatar_url: r.avatar_url });
+      const set = new Set(roles.results.filter((x) => x.user_id === r.id).map((x) => x.role));
+      if (boot.has(r.id)) set.add("official_maintainer");
+      const nick = r.deleted_at ? DELETED_NICKNAME : (r.nickname ?? r.login);
+      out.set(r.id, {
+        user_id: r.id,
+        login: nick,
+        nickname: nick,
+        role: officialRole(set),
+        avatar_url: r.deleted_at ? null : r.avatar_url,
+      });
     }
   }
   return out;
 }
 
-export async function findUserByLogin(env: Env, login: string): Promise<{ id: string; login: string } | null> {
-  return env.DB.prepare("SELECT id, login FROM users WHERE login_lc = ?").bind(login.toLowerCase()).first();
+export async function findUserById(env: Env, id: string): Promise<{ id: string; deleted_at: number | null } | null> {
+  if (typeof id !== "string" || id.length > 64) return null;
+  return env.DB.prepare("SELECT id, deleted_at FROM users WHERE id = ?").bind(id).first();
 }
 
 /** `:id` may be the feedback id or its number. */
@@ -77,16 +96,34 @@ export async function getFeedback(env: Env, idOrNumber: string): Promise<Feedbac
   return row;
 }
 
-export function canSeePrivate(p: Principal, fb: FeedbackRow): boolean {
-  return isDevPlus(p) || (p.kind === "user" && p.user.id === fb.author_id);
+/** Security reports are visible only to the reporter and the board's admins. */
+export async function canSeeFeedback(env: Env, p: Principal, fb: FeedbackRow): Promise<boolean> {
+  if (fb.visibility !== "security") return true;
+  if (p.kind === "user" && p.user.id === fb.author_id) return true;
+  return (await boardAccess(env, p, fb.board)).admin;
+}
+
+/** Like getFeedback, but 404 for feedback the principal may not see. */
+export async function getVisibleFeedback(env: Env, p: Principal, idOrNumber: string): Promise<FeedbackRow> {
+  const fb = await getFeedback(env, idOrNumber);
+  if (!(await canSeeFeedback(env, p, fb))) throw new ApiError(404, "not_found", "Feedback not found");
+  return fb;
+}
+
+/** Environment block and attachments: the author and the board's staff. */
+export async function canSeePrivate(env: Env, p: Principal, fb: Pick<FeedbackRow, "author_id" | "board">): Promise<boolean> {
+  if (p.kind === "user" && p.user.id === fb.author_id) return true;
+  return (await boardAccess(env, p, fb.board)).staff;
 }
 
 export function summary(fb: FeedbackRow, users: Map<string, UserView>, myVote: boolean) {
   return {
     id: fb.id,
     number: fb.number,
+    board: fb.board,
+    visibility: fb.visibility,
     product: fb.product,
-    category: fb.category,
+    category: fb.subcategory ?? fb.category,
     title: fb.title,
     status: fb.status,
     resolution: fb.resolution,
@@ -106,7 +143,7 @@ export function summary(fb: FeedbackRow, users: Map<string, UserView>, myVote: b
 
 export async function fullFeedback(env: Env, p: Principal, fb: FeedbackRow) {
   const viewer = viewerUserId(p);
-  const priv = canSeePrivate(p, fb);
+  const priv = await canSeePrivate(env, p, fb);
   const [eventsRes, attRes, voteRow, subRow] = await Promise.all([
     env.DB.prepare("SELECT * FROM events WHERE feedback_id = ? ORDER BY created_at, rowid").bind(fb.id).all<{
       id: string;
@@ -185,8 +222,8 @@ export async function notifySubscribers(
   const res = await env.DB.prepare(
     `INSERT INTO notifications (id, user_id, feedback_id, kind, title, body, created_at, read_at)
      SELECT lower(hex(randomblob(16))), s.user_id, s.feedback_id, ?, ?, ?, ?, NULL
-       FROM subscriptions s
-      WHERE s.feedback_id = ? AND (? IS NULL OR s.user_id <> ?)`,
+       FROM subscriptions s JOIN users u ON u.id = s.user_id
+      WHERE s.feedback_id = ? AND (? IS NULL OR s.user_id <> ?) AND u.deleted_at IS NULL`,
   )
     .bind(kind, title, body, now(), feedbackId, actorUserId, actorUserId)
     .run();

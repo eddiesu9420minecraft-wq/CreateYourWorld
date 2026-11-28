@@ -7,21 +7,19 @@
 pub mod client;
 pub mod image;
 pub mod redact;
-mod store;
 
 use crate::hub::Core;
 use anyhow::{anyhow, bail, Result};
 use base64::Engine;
-use client::{ApiError, Client, Session};
+use client::ApiError;
 use redact::Redactor;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 pub const CATEGORIES: &[&str] = &["bug", "feature", "performance", "compatibility", "general"];
 /// CYW itself can be reported on, besides every catalog product.
@@ -58,6 +56,9 @@ pub struct Draft {
     pub include_diagnostics: bool,
     #[serde(default)]
     pub attachments: Vec<DraftAttachment>,
+    /// "public" (default) or "security" (private vulnerability report: reporter + that board's maintainers only).
+    #[serde(default)]
+    pub visibility: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -88,30 +89,14 @@ pub struct Preview {
     pub redactions: BTreeMap<String, u32>,
     pub attachments: Vec<AttachmentPreview>,
     pub warnings: Vec<String>,
+    /// Who receives it (fetched before the preview; part of the confirmed hash).
+    pub recipient: Option<Recipient>,
 }
 
 struct Prepared {
     preview: Preview,
     files: Vec<(String, String, Vec<u8>)>,
     created: SystemTime,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Status {
-    pub configured: bool,
-    pub base: Option<String>,
-    pub user: Option<Value>,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceStart {
-    pub user_code: String,
-    pub verification_uri: String,
-    pub interval: u64,
-    pub expires_in: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,18 +108,28 @@ pub struct SubmitResult {
     pub attachment_errors: Vec<String>,
 }
 
-pub struct Feedback {
-    client: Option<Client>,
-    config_error: Option<String>,
-    session_file: PathBuf,
-    session: Mutex<Option<Session>>,
-    device_code: Mutex<Option<String>>,
-    prepared: Mutex<HashMap<String, Prepared>>,
-    redactor: Redactor,
+/// Where a report goes, shown in the preview before anything is uploaded.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Recipient {
+    pub board: String,
+    pub label: String,
+    pub members: Vec<String>,
+    pub visibility_note: String,
 }
 
-fn now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+/// A board that does not take reports in CYW: the official link is shown instead, never "sent".
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalTracker {
+    pub mode: String,
+    pub url: Option<String>,
+}
+
+pub struct Feedback {
+    account: std::sync::Arc<crate::account::Account>,
+    prepared: Mutex<HashMap<String, Prepared>>,
+    redactor: Redactor,
 }
 
 fn sha_hex(b: &[u8]) -> String {
@@ -152,104 +147,84 @@ fn merge(into: &mut BTreeMap<String, u32>, from: &BTreeMap<String, u32>) {
     }
 }
 
+/// The board of a product: official software → `official`; CE software → `ce:<namespace>/<Name>`.
+pub fn board_of(product: &str) -> String {
+    if crate::source::looks_ce(product) { product.to_string() } else { "official".to_string() }
+}
+
+/// Paths the generic bridge must never reach (they have their own consent / credential handling).
+pub fn bridge_forbidden(method: &Method, path: &str) -> bool {
+    let p = path.trim_end_matches('/');
+    let post = *method == Method::POST;
+    p.starts_with("/v1/auth/")
+        || p.starts_with("/v1/human/")
+        || p.starts_with("/v1/dev/")
+        || p.starts_with("/v1/account/password")
+        || [
+            "/v1/account/register",
+            "/v1/account/login",
+            "/v1/account/login/2fa",
+            "/v1/account/refresh",
+            "/v1/account/logout",
+            "/v1/account/reauth",
+            "/v1/account/delete",
+            "/v1/account/device-login/token",
+            "/v1/account/consents",
+        ]
+        .contains(&p)
+        || (post && (p == "/v1/feedback" || p.ends_with("/attachments")))
+}
+
+/// `ce:alice/Hello` → `ce%3Aalice%2FHello` (one path segment).
+fn path_seg(board: &str) -> String {
+    board.replace(':', "%3A").replace('/', "%2F")
+}
+
 impl Feedback {
-    pub fn new(data_dir: &std::path::Path, base: Option<String>, resolver: pikara_secure::doh::DohResolver) -> Self {
-        Self::with_redactor(data_dir, base, resolver, Redactor::local())
+    pub fn new(account: std::sync::Arc<crate::account::Account>) -> Self {
+        Self::with_redactor(account, Redactor::local())
     }
 
-    pub fn with_redactor(data_dir: &std::path::Path, base: Option<String>, resolver: pikara_secure::doh::DohResolver, redactor: Redactor) -> Self {
-        let (client, config_error) = match base.as_deref().map(|b| Client::new(b, resolver)) {
-            None => (None, None),
-            Some(Ok(c)) => (Some(c), None),
-            Some(Err(e)) => (None, Some(format!("{e:#}"))),
-        };
-        let session_file = data_dir.join("feedback").join("session.bin");
-        let session = store::load(&session_file).filter(|s: &Session| client.as_ref().is_some_and(|c| c.base() == s.base) && s.expires_at > now());
-        Self { client, config_error, session_file, session: Mutex::new(session), device_code: Mutex::new(None), prepared: Mutex::new(HashMap::new()), redactor }
+    pub fn with_redactor(account: std::sync::Arc<crate::account::Account>, redactor: Redactor) -> Self {
+        Self { account, prepared: Mutex::new(HashMap::new()), redactor }
     }
 
-    fn client(&self) -> Result<&Client> {
-        self.client.as_ref().ok_or_else(|| anyhow!(self.config_error.clone().unwrap_or_else(|| "反饋服務尚未部署（尚未設定後端網址）".into())))
+    pub fn account(&self) -> &crate::account::Account {
+        &self.account
     }
 
-    fn token(&self) -> Option<String> {
-        self.session.lock().unwrap().as_ref().map(|s| s.token.clone())
-    }
-
-    pub fn status(&self) -> Status {
-        Status {
-            configured: self.client.is_some(),
-            base: self.client.as_ref().map(|c| c.base()),
-            user: self.session.lock().unwrap().as_ref().map(|s| s.user.clone()),
-            error: self.config_error.clone(),
+    /// Board configuration and recipient of a product. `Err(ExternalTracker)` = the author takes reports elsewhere.
+    pub async fn recipient(&self, product: &str) -> Result<std::result::Result<Recipient, ExternalTracker>> {
+        let board = board_of(product);
+        let seg = path_seg(&board);
+        let cfg = self.account.call(Method::GET, &format!("/v1/boards/{seg}/config"), &[], None, false).await?;
+        let mode = cfg["mode"].as_str().unwrap_or("cyw").to_string();
+        if mode != "cyw" {
+            return Ok(Err(ExternalTracker { mode, url: cfg["url"].as_str().map(str::to_string) }));
         }
-    }
-
-    // ------------------------------------------------------------------ sign-in ----
-
-    /// Start GitHub sign-in (device flow, proxied by the backend: the client never holds an OAuth secret).
-    pub async fn device_start(&self) -> Result<DeviceStart> {
-        let (_, v) = self.client()?.json(Method::POST, "/v1/auth/device", &[], Some(&json!({})), None).await?;
-        let uri = v["verification_uri"].as_str().unwrap_or_default().to_string();
-        // only ever open GitHub's own device page
-        if !uri.starts_with("https://github.com/login/device") {
-            bail!("反饋服務回傳了非 GitHub 的登入網址");
-        }
-        let code = v["device_code"].as_str().ok_or_else(|| anyhow!("缺少 device_code"))?.to_string();
-        *self.device_code.lock().unwrap() = Some(code);
-        Ok(DeviceStart {
-            user_code: v["user_code"].as_str().unwrap_or_default().to_string(),
-            verification_uri: uri,
-            interval: v["interval"].as_u64().unwrap_or(5).max(1),
-            expires_in: v["expires_in"].as_u64().unwrap_or(900),
-        })
-    }
-
-    /// Poll once. `Ok(None)` = still waiting for the user.
-    pub async fn device_poll(&self) -> Result<Option<Value>> {
-        let code = self.device_code.lock().unwrap().clone().ok_or_else(|| anyhow!("請先開始登入"))?;
-        let (status, v) = self.client()?.json(Method::POST, "/v1/auth/token", &[], Some(&json!({ "device_code": code })), None).await?;
-        if status == 202 || v["pending"].as_bool() == Some(true) {
-            return Ok(None);
-        }
-        *self.device_code.lock().unwrap() = None;
-        self.store_session(&v)
-    }
-
-    /// Local development only (backend `ENVIRONMENT=development`): sign in without GitHub.
-    pub async fn dev_sign_in(&self, login: &str, role: &str) -> Result<Value> {
-        let (_, v) = self.client()?.json(Method::POST, "/v1/auth/dev", &[], Some(&json!({ "login": login, "role": role })), None).await?;
-        self.store_session(&v)?.ok_or_else(|| anyhow!("登入失敗"))
-    }
-
-    fn store_session(&self, v: &Value) -> Result<Option<Value>> {
-        let token = v["session"].as_str().ok_or_else(|| anyhow!("反饋服務沒有回傳工作階段"))?.to_string();
-        let s = Session { base: self.client()?.base(), token, expires_at: v["expires_at"].as_i64().unwrap_or(now() + 86400), user: v["user"].clone() };
-        store::save(&self.session_file, &s)?;
-        let user = s.user.clone();
-        *self.session.lock().unwrap() = Some(s);
-        Ok(Some(user))
-    }
-
-    pub async fn sign_out(&self) -> Result<()> {
-        if let (Some(t), Ok(c)) = (self.token(), self.client()) {
-            let _ = c.json(Method::POST, "/v1/auth/logout", &[], Some(&json!({})), Some(&t)).await;
-        }
-        *self.session.lock().unwrap() = None;
-        store::clear(&self.session_file);
-        Ok(())
+        let r = self.account.call(Method::GET, &format!("/v1/boards/{seg}/recipient"), &[], None, false).await?;
+        Ok(Ok(Recipient {
+            board,
+            label: r["label"].as_str().unwrap_or_default().to_string(),
+            members: r["members"].as_array().map(|a| a.iter().filter_map(|m| m.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            visibility_note: r["visibility_note"].as_str().unwrap_or_default().to_string(),
+        }))
     }
 
     // ------------------------------------------------------------- compose ----
 
     /// Redact, strip metadata and build the exact upload. Nothing is sent.
-    pub fn prepare(&self, draft: &Draft, products: &[String], env: Environment, diagnostics: Option<String>) -> Result<Preview> {
+    pub fn prepare(&self, draft: &Draft, products: &[String], env: Environment, diagnostics: Option<String>, recipient: Option<Recipient>) -> Result<Preview> {
         if !products.iter().any(|p| p == &draft.product) {
             bail!("未知的軟體：{}", draft.product);
         }
-        if !CATEGORIES.contains(&draft.category.as_str()) {
+        if draft.category.is_empty() || draft.category.len() > 40 || !draft.category.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
             bail!("未知的類別：{}", draft.category);
         }
+        let visibility = match draft.visibility.as_deref().unwrap_or("public") {
+            v @ ("public" | "security") => v.to_string(),
+            v => bail!("未知的公開範圍：{v}"),
+        };
         let mut redactions = BTreeMap::new();
         let title = self.redactor.redact(&clean(&draft.title));
         let body = self.redactor.redact(&clean(&draft.body));
@@ -310,19 +285,25 @@ impl Feedback {
         if total > image::MAX_TOTAL {
             bail!("附件總大小超過 {} MiB", image::MAX_TOTAL / 1024 / 1024);
         }
+        if crate::source::looks_ce(&draft.product) {
+            warnings.push("這是第三方社群軟體：反饋會送到該軟體的作者與維護者，而不是 Pikara 官方團隊。".into());
+        }
 
         let environment = draft.include_environment.then_some(env);
         let mut payload = json!({
             "product": draft.product,
+            "board": board_of(&draft.product),
+            "visibility": visibility,
             "category": draft.category,
             "title": title.text,
             "body": body.text,
             "environment": environment,
             "website": "",
         });
-        // the hash covers the payload and every attachment byte
+        // the hash covers the payload, the recipient and every attachment byte
         let mut h = Sha256::new();
         h.update(serde_json::to_vec(&payload)?);
+        h.update(serde_json::to_vec(&recipient)?);
         for a in &attachments {
             h.update(format!("\n{}|{}|{}", a.filename, a.content_type, a.sha256));
         }
@@ -333,11 +314,12 @@ impl Feedback {
         let preview = Preview {
             id: id.clone(),
             sha256,
-            endpoint: self.client.as_ref().map(|c| format!("{}/v1/feedback", c.base())).unwrap_or_else(|| "（尚未設定反饋服務）".into()),
+            endpoint: self.account.client().map(|c| format!("{}/v1/feedback", c.base())).unwrap_or_else(|_| "（尚未設定 CYW 線上服務）".into()),
             payload,
             redactions,
             attachments,
             warnings,
+            recipient,
         };
         let mut p = self.prepared.lock().unwrap();
         p.retain(|_, v| v.created.elapsed().unwrap_or_default() < PREVIEW_TTL);
@@ -347,7 +329,9 @@ impl Feedback {
 
     /// Upload exactly what was previewed. `confirmed_sha256` must equal the preview's hash.
     pub async fn submit(&self, preview_id: &str, confirmed_sha256: &str) -> Result<SubmitResult> {
-        let token = self.token().ok_or_else(|| anyhow!("請先以 GitHub 登入"))?;
+        if !self.account.signed_in() {
+            bail!("請先登入 CYW 帳號");
+        }
         let prepared = {
             let mut p = self.prepared.lock().unwrap();
             let Some(entry) = p.get(preview_id) else { bail!("預覽已過期，請重新預覽") };
@@ -360,12 +344,21 @@ impl Feedback {
             }
             p.remove(preview_id).unwrap()
         };
-        let c = self.client()?;
-        let (_, v) = c.json(Method::POST, "/v1/feedback", &[], Some(&prepared.preview.payload), Some(&token)).await?;
+        let c = self.account.client()?;
+        let v = match self.account.call(Method::POST, "/v1/feedback", &[], Some(&prepared.preview.payload), false).await {
+            Ok(v) => v,
+            Err(e) => {
+                if e.downcast_ref::<ApiError>().is_some_and(|a| a.code == "external_tracker") {
+                    bail!("此軟體不使用 CYW 反饋中心，反饋沒有送出。請改用作者提供的官方回報管道。");
+                }
+                return Err(e);
+            }
+        };
         let id = v["feedback"]["id"].as_str().ok_or_else(|| anyhow!("反饋服務回應缺少 id"))?.to_string();
         let mut attachments = Vec::new();
         let mut attachment_errors = Vec::new();
         for (name, mime, data) in prepared.files {
+            let token = self.account.access_token().await?.ok_or_else(|| anyhow!("登入已失效"))?;
             match c.upload(&format!("/v1/feedback/{id}/attachments"), &mime, &name, data, &token).await {
                 Ok((_, a)) => attachments.push(a["attachment"].clone()),
                 Err(e) => attachment_errors.push(format!("{name}：{e:#}")),
@@ -381,9 +374,10 @@ impl Feedback {
 
     // ------------------------------------------------------------------ API ----
 
-    /// Generic call for reading and for actions that carry no personal data (votes, comments, status…).
-    /// Creating feedback, uploading attachments and auth have their own consent-gated paths and are refused here.
-    pub async fn api(&self, method: &str, path: &str, query: &BTreeMap<String, String>, body: Option<Value>) -> Result<Value> {
+    /// Generic call for reading and for actions that carry no personal data (votes, comments, status, developer
+    /// center, reviews…). Creating feedback, uploads, credentials and consents have their own paths and are refused.
+    /// The server decides every permission; `step_up` only attaches a step-up token the user already obtained.
+    pub async fn api(&self, method: &str, path: &str, query: &BTreeMap<String, String>, body: Option<Value>, step_up: bool) -> Result<Value> {
         let m = match method {
             "GET" => Method::GET,
             "POST" => Method::POST,
@@ -393,50 +387,41 @@ impl Feedback {
             _ => bail!("不允許的方法：{method}"),
         };
         client::check_path(path)?;
-        let p = path.trim_end_matches('/');
-        let forbidden = p.starts_with("/v1/auth/") || (m == Method::POST && (p == "/v1/feedback" || p.ends_with("/attachments")));
-        if forbidden {
-            bail!("此操作必須經過預覽與確認流程");
+        if bridge_forbidden(&m, path) {
+            bail!("此操作必須經過專用的確認流程");
         }
         let q: Vec<(String, String)> = query.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let body = body.map(|mut b| {
             // free text the user types later (comments, notes) is redacted too
-            for k in ["body", "note", "summary", "reason"] {
+            for k in ["body", "note", "summary", "reason", "notes"] {
                 if let Some(s) = b.get(k).and_then(Value::as_str) {
                     b[k] = Value::String(self.redactor.redact(&clean(s)).text);
                 }
             }
             b
         });
-        match self.client()?.json(m, p, &q, body.as_ref(), self.token().as_deref()).await {
-            Ok((_, v)) => Ok(v),
-            Err(e) => {
-                if e.downcast_ref::<ApiError>().is_some_and(|a| a.status == 401) && self.token().is_some() {
-                    // session expired or revoked on the server
-                    *self.session.lock().unwrap() = None;
-                    store::clear(&self.session_file);
-                }
-                Err(e)
-            }
-        }
+        self.account.call(m, path.trim_end_matches('/'), &q, body.as_ref(), step_up).await
     }
 
     pub async fn attachment(&self, id: &str) -> Result<(String, Vec<u8>)> {
-        let t = self.token().ok_or_else(|| anyhow!("請先登入"))?;
-        self.client()?.download(&format!("/v1/attachments/{id}"), &t, image::MAX_IMAGE + 1024).await
+        let t = self.account.access_token().await?.ok_or_else(|| anyhow!("請先登入"))?;
+        self.account.client()?.download(&format!("/v1/attachments/{id}"), &t, image::MAX_IMAGE + 1024).await
     }
 
     pub fn signed_in(&self) -> bool {
-        self.token().is_some()
+        self.account.signed_in()
     }
 }
 
 // ------------------------------------------------------------- environment ----
 
-/// Products that can be reported on: every catalog product plus CYW itself.
+/// Products that can be reported on: every official catalog product, CYW itself, and verified CE software.
 pub fn products(core: &Core) -> Vec<String> {
     let mut v = vec![SELF_PRODUCT.to_string()];
     v.extend(core.catalog.iter().map(|p| p.id.clone()));
+    if let Some(i) = core.ce.read().unwrap().index.as_ref() {
+        v.extend(i.software.iter().map(|s| s.id.clone()));
+    }
     v
 }
 

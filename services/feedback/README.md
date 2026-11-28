@@ -1,25 +1,31 @@
-# cyw-feedback — CYW Feedback Center backend
+# cyw-feedback — CYW backend (Feedback Center, accounts, CE developer center)
 
-Cloudflare Worker (TypeScript) + D1 (records) + R2 (attachments). The API contract is
-[`docs/feedback/API.md`](../../docs/feedback/API.md); implementation notes and small deviations are at its end.
+Cloudflare Worker (TypeScript) + D1 (records) + R2 (attachments). Contracts:
+[`docs/feedback/API.md`](../../docs/feedback/API.md) (feedback, phase 1) and
+[`docs/api/ACCOUNT_CE.md`](../../docs/api/ACCOUNT_CE.md) (accounts, anti-abuse, legal consent, CE, boards — see §6/§7 for
+additions and implementation notes).
 
-**Status: local only.** No Cloudflare account, D1 database, R2 bucket, OAuth app or secret has been created.
-`wrangler.toml` holds placeholders. Nothing here deploys anything.
+**Status: local only.** No Cloudflare account, D1 database, R2 bucket, OAuth app, Turnstile widget, Resend key or secret
+has been created. `wrangler.toml` holds placeholders. Nothing here deploys anything.
 
 ## Layout
 
 | path | what |
 |---|---|
-| `src/index.ts` | route table, rate-limit wiring, error handling |
-| `src/router.ts`, `src/http.ts` | tiny router, JSON responses, bounded body reading (64 KiB JSON) |
-| `src/auth.ts` | sessions / service tokens (only SHA-256 stored), roles, bans, guards |
-| `src/handlers/*.ts` | auth, feedback (+votes, comments, attachments, notifications), github (link + webhook), releases, tasks, admin |
-| `src/redact.ts` | redaction rules (same as the Rust client, minus the local-user-name rule) — `redact(text) -> { text, counts }` |
-| `src/attachments-check.ts` | magic bytes, PNG/JPEG/WebP metadata rejection, UTF-8 log check, filename cleaning |
-| `src/github.ts` | every outbound GitHub call (device flow, `/user`, issues, comments); `setGitHubFetch()` for tests |
-| `src/transitions.ts`, `src/validate.ts`, `src/ratelimit.ts`, `src/crypto.ts`, `src/model.ts` | rules and shared helpers |
-| `migrations/0001_init.sql` | D1 schema |
-| `test/unit`, `test/api`, `test/security` | vitest suites running in workerd with local D1/R2 |
+| `src/index.ts` | route table, rate-limit wiring, error handling, `scheduled` (cleanup cron) |
+| `src/auth.ts`, `src/accounts.ts` | account sessions (15-min access + rotating refresh per device), roles/badges, step-up, guards |
+| `src/handlers/account.ts` | register/verify/login/2FA/refresh/devices/password/profile/export/delete/CLI login/GitHub link/consents |
+| `src/handlers/human.ts` | Turnstile human check (backend page, siteverify, dev-pass) |
+| `src/handlers/developer.ts`, `ce.ts` | Developer Center, review queue, signed CE index, stats, boards, legal manifest |
+| `src/handlers/feedback.ts`, `github.ts`, `tasks.ts`, `releases.ts`, `admin.ts`, `auth.ts` | feedback (boards/visibility), GitHub sync, CYWS tasks, releases, admin, dev shortcuts |
+| `src/password.ts` | Argon2id (m = 19 MiB, t = 2, p = 1) via `@noble/hashes` |
+| `src/totp.ts`, `src/minisign.ts`, `src/ce-release.ts`, `src/ce-index.ts` | TOTP, minisign (prehashed ED), release verification, index signing |
+| `src/ratelimit.ts`, `src/iphash.ts`, `src/audit.ts`, `src/scheduled.ts` | atomic D1 limiters, daily-rotating ip_h, hash-chained audit log, cleanup |
+| `src/legal.ts`, `src/declarations.ts`, `src/reserved.ts`, `src/boards.ts` | legal manifest, `cyw.declarations/v1`, reserved namespaces, board access |
+| `src/redact.ts`, `src/attachments-check.ts`, `src/github.ts`, `src/outbound.ts`, `src/mail.ts` | redaction, attachment checks, GitHub API, outbound fetch (mockable), Resend / dev mailbox |
+| `migrations/0001_init.sql`, `0002_accounts_ce.sql` | D1 schema |
+| `test/unit`, `test/api`, `test/security` | vitest suites in workerd with local D1/R2 |
+| `test/global-setup.ts`, `test/tools/minisign.mjs` | throwaway signing keys + independent Node minisign verifier / fixture writer |
 
 ## Run locally
 
@@ -28,45 +34,44 @@ Requires Node.js (tested with 26.x). Everything is installed inside this folder 
 ```sh
 cd services/feedback
 npm ci
-npm test            # vitest in the real workerd runtime (@cloudflare/vitest-pool-workers), local D1 + R2
-npm run typecheck   # tsc --noEmit
+npm test            # vitest in workerd (@cloudflare/vitest-pool-workers), local D1 + R2; writes the CE fixture below
+npm run typecheck   # tsc for the Worker/tests (workers types) and for the Node-side config/global setup
 npm run dev         # applies D1 migrations locally, then wrangler dev --local on http://127.0.0.1:8787
 ```
 
-`npm run dev` runs:
+`npm run dev` runs `wrangler d1 migrations apply DB --local && wrangler dev --local --ip 127.0.0.1 --port 8787 --var ENVIRONMENT:development`.
 
-```sh
-wrangler d1 migrations apply DB --local
-wrangler dev --local --ip 127.0.0.1 --port 8787 --var ENVIRONMENT:development
-```
+With `ENVIRONMENT=development` (404 otherwise):
+* `POST /v1/auth/dev {login, role?: user|developer|maintainer|ce_reviewer|ce_admin, roles?, email?, password?}` creates a
+  **verified** account (`<login>@example.test`) and returns the login body plus `step_up_token`;
+* `GET /v1/dev/mailbox?to=<address>` shows the mails (verification / reset codes) instead of sending them;
+* `POST /v1/human/:id/dev-pass` passes a human check without Turnstile;
+* a built-in draft legal manifest is served when `LEGAL_MANIFEST_OFFICIAL/CE` are empty.
 
-`ENVIRONMENT=development` enables `POST /v1/auth/dev` (`{ "login": "...", "role": "user|developer|maintainer" }`),
-which the local end-to-end run uses instead of GitHub sign-in. In any other environment that route is `404`.
-Local data lives in `.wrangler/state` (gitignored); delete that folder to start from an empty database.
+Optional `.dev.vars` (copy `.dev.vars.example`): dummy GitHub values, Cloudflare's public Turnstile **test** secret,
+`IP_HASH_SECRET`, `TOTP_ENCRYPTION_KEY`. Signing keys are empty by default → manifest / CE index are served unsigned
+(clients treat them as untrusted). For a signed local run generate a throwaway key: `node test/tools/minisign.mjs keygen`.
 
-Optional: copy `.dev.vars.example` to `.dev.vars` for dummy `GITHUB_TOKEN` / `GITHUB_WEBHOOK_SECRET` values.
-Without them GitHub sync answers `503 not_configured` and every webhook is rejected with `401`.
-`GITHUB_OAUTH_CLIENT_ID` is empty, so `POST /v1/auth/device` answers `503 not_configured` locally.
-
-Quick check:
-
-```sh
-curl -s http://127.0.0.1:8787/v1/health
-curl -s -X POST http://127.0.0.1:8787/v1/auth/dev -H 'Content-Type: application/json' -d '{"login":"tester"}'
-```
+### CE index fixture for the Rust client
+`npm test` (or `npm run fixture:ce`) writes `test/fixtures/ce-index.generated.json` (gitignored):
+`{public_key, key_id, index, signature}` signed with a **throwaway CE root key generated at test time**; the test verifies
+it with the server code and with the independent Node implementation. Check it again with
+`node test/tools/minisign.mjs verify-fixture`.
 
 ## What deployment would need (each step needs the user's explicit approval)
 
 1. A Cloudflare account and `wrangler login`.
 2. `wrangler d1 create cyw-feedback` → put the returned `database_id` into `wrangler.toml`.
 3. `wrangler r2 bucket create cyw-feedback-attachments`.
-4. A GitHub OAuth App with device flow enabled → set its public client id as `GITHUB_OAUTH_CLIENT_ID` in `wrangler.toml`.
-5. Secrets: `wrangler secret put GITHUB_TOKEN` (token allowed to create/comment/close issues in the product repos) and
-   `wrangler secret put GITHUB_WEBHOOK_SECRET`; set `GITHUB_BOT_LOGIN` to the login that owns `GITHUB_TOKEN`.
-6. Check `MAINTAINER_LOGINS` and `PRODUCTS` in `wrangler.toml`; keep `ENVIRONMENT = "production"`.
-7. `wrangler d1 migrations apply DB --remote`, then `wrangler deploy`.
-8. In each product repo: add a webhook to `https://<worker>/v1/github/webhook` (JSON, the secret from step 5,
-   events: issue comments, issues, releases).
+4. A GitHub OAuth App with device flow → `GITHUB_OAUTH_CLIENT_ID`; a Turnstile widget → `TURNSTILE_SITE_KEY`;
+   `PUBLIC_BASE_URL`, `MAIL_FROM`; after the Owner's account exists, `OFFICIAL_MAINTAINER_USER_IDS`.
+5. Legal manifests (`LEGAL_MANIFEST_OFFICIAL`, `LEGAL_MANIFEST_CE`) from the Owner's documents in `/legal`
+   (only the Owner sets `status: "effective"`).
+6. Secrets (`wrangler secret put …`): `GITHUB_TOKEN`, `GITHUB_WEBHOOK_SECRET`, `RESEND_API_KEY`, `TURNSTILE_SECRET_KEY`,
+   `IP_HASH_SECRET`, `TOTP_ENCRYPTION_KEY`, `OFFICIAL_LEGAL_SIGNING_KEY`, `CE_ROOT_SIGNING_KEY` (unencrypted minisign keys,
+   generated and held by the Owner).
+7. Keep `ENVIRONMENT = "production"`. `wrangler d1 migrations apply DB --remote`, then `wrangler deploy` (also enables the cron).
+8. In each product repo: a webhook to `https://<worker>/v1/github/webhook` (JSON, the secret from step 6; events: issue
+   comments, issues, releases).
 
-The service never publishes releases: `POST /v1/releases` only records a release a human already published, and needs
-a maintainer session with `human_approved: true`.
+The service never publishes releases and never approves CE software by itself: approvals are `ce_reviewer` decisions with step-up.

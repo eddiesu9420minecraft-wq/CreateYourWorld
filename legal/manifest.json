@@ -1,0 +1,194 @@
+{
+  "version": 1,
+  "docs": [
+    {
+      "doc": "terms",
+      "file": "zh-TW/TERMS_OF_SERVICE.md",
+      "language": "zh-TW",
+      "version": "0.1.0-draft",
+      "sha256": "5aac403428408d792b621ae957cebdb564f53c7e64ab159b22910e66252e99a5",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "terms",
+      "file": "zh-CN/TERMS_OF_SERVICE.md",
+      "language": "zh-CN",
+      "version": "0.1.0-draft",
+      "sha256": "e58330f847d236033c0c1bb0464cb37cc2c5e56d142eb6e68599ddae9c54a706",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "terms",
+      "file": "en/TERMS_OF_SERVICE.md",
+      "language": "en",
+      "version": "0.1.0-draft",
+      "sha256": "6d16ca2399fe4106677d59631d8904bf7dc3af5a4035c8d73fe80bfde56b4b96",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "privacy",
+      "file": "zh-TW/PRIVACY_POLICY.md",
+      "language": "zh-TW",
+      "version": "0.1.0-draft",
+      "sha256": "1bf82e05f6b222709239b336f32d95f872a97ef1a61c22b9fb0222bf134914c0",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "privacy",
+      "file": "zh-CN/PRIVACY_POLICY.md",
+      "language": "zh-CN",
+      "version": "0.1.0-draft",
+      "sha256": "0590d2bcdaa463f72c0948fc307ba9daa6167e63e5ed624d32a948fcba44752c",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "privacy",
+      "file": "en/PRIVACY_POLICY.md",
+      "language": "en",
+      "version": "0.1.0-draft",
+      "sha256": "9a3ad735332a30aea19aafe857efebf1810e2b233147676a7e51f75eb6baea6f",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "community",
+      "file": "zh-TW/COMMUNITY_GUIDELINES.md",
+      "language": "zh-TW",
+      "version": "0.1.0-draft",
+      "sha256": "d1b3ee47753e3878d7ec74f025d48bb451e5218706db3ffc12988eded4ec3745",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "community",
+      "file": "zh-CN/COMMUNITY_GUIDELINES.md",
+      "language": "zh-CN",
+      "version": "0.1.0-draft",
+      "sha256": "ef883978bc3acd6609e9a9642e1b3916f1a4e84f309bb9b39a48ba8042a88734",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "community",
+      "file": "en/COMMUNITY_GUIDELINES.md",
+      "language": "en",
+      "version": "0.1.0-draft",
+      "sha256": "64560b0fb533f1f4c7fe3d681308830a07acaeb75032d34de871f4a2d41cc2b3",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "developer",
+      "file": "zh-TW/DEVELOPER_AGREEMENT.md",
+      "language": "zh-TW",
+      "version": "0.1.0-draft",
+      "sha256": "bb344da86be3be13278685d5549b383e450a13575981f64f50d1187b79c06fda",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "developer",
+      "file": "zh-CN/DEVELOPER_AGREEMENT.md",
+      "language": "zh-CN",
+      "version": "0.1.0-draft",
+      "sha256": "d85c42776b1270ef7b578bc11a5fbeb2c78f7ad7897fc5c2c39bcbb061c30143",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "developer",
+      "file": "en/DEVELOPER_AGREEMENT.md",
+      "language": "en",
+      "version": "0.1.0-draft",
+      "sha256": "58d8094f0fdca41f22accc28760d063337b385d706005eefe6616eef16171a01",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "publishing",
+      "file": "zh-TW/PUBLISHING_POLICY.md",
+      "language": "zh-TW",
+      "version": "0.1.0-draft",
+      "sha256": "02338bb317017915f8e8ef9d8f0c8e732c35aa968c638dc310d0b8a5e51a628b",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "publishing",
+      "file": "zh-CN/PUBLISHING_POLICY.md",
+      "language": "zh-CN",
+      "version": "0.1.0-draft",
+      "sha256": "e5d4cb4134efa1418a6c2bf1d47012158b9563b819207a8b62cdc49d7036a1f6",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "publishing",
+      "file": "en/PUBLISHING_POLICY.md",
+      "language": "en",
+      "version": "0.1.0-draft",
+      "sha256": "f299432220b64283f96c3bfff7ad0336ca26fbf3933be20516d7a9918e73379d",
+      "status": "draft",
+      "scope": "ce"
+    },
+    {
+      "doc": "notices",
+      "file": "zh-TW/THIRD_PARTY_NOTICES.md",
+      "language": "zh-TW",
+      "version": "0.1.0-draft",
+      "sha256": "2395fe7ee41ee5a6074411e1bbffa71c33e410e09771f5b214cdd64e9d6ebfcd",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "notices",
+      "file": "zh-CN/THIRD_PARTY_NOTICES.md",
+      "language": "zh-CN",
+      "version": "0.1.0-draft",
+      "sha256": "27e853c9ee59c9dea7e42ef1b34f131469c7c9716224e6a8cbe000e640f04b8f",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "notices",
+      "file": "en/THIRD_PARTY_NOTICES.md",
+      "language": "en",
+      "version": "0.1.0-draft",
+      "sha256": "f4200fce3775d9fd2cdcf4fc123350f2b88e884985b2cbdbd2450a07b23d6e65",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "security",
+      "file": "zh-TW/SECURITY.md",
+      "language": "zh-TW",
+      "version": "0.1.0-draft",
+      "sha256": "b687762dca6aaf8a8a555855b46c97d3dc78f4b282e6af17b0955732d915a107",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "security",
+      "file": "zh-CN/SECURITY.md",
+      "language": "zh-CN",
+      "version": "0.1.0-draft",
+      "sha256": "ecc666616a0a95603823f57b18eb4c363999ff7e05bc0e0350b5a7c777d5d8fa",
+      "status": "draft",
+      "scope": "official"
+    },
+    {
+      "doc": "security",
+      "file": "en/SECURITY.md",
+      "language": "en",
+      "version": "0.1.0-draft",
+      "sha256": "efb82d245e6fd132926bb4f8acd55bbc0f17e3b654d4b2c20d3eff5f03c9aca3",
+      "status": "draft",
+      "scope": "official"
+    }
+  ]
+}

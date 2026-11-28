@@ -163,3 +163,10 @@ select { height: 32px; padding: 0 10px; border-radius: 8px; background: var(--pa
 .toast-error { border-color: rgba(240, 82, 82, 0.5); }
 .toast-ok { border-color: rgba(61, 214, 140, 0.45); }
 .self-update { margin-bottom: 8px; }
+
+/* official / CE mode switch */
+.mode-switch { display: inline-flex; padding: 3px; gap: 2px; border-radius: 16px; background: var(--panel); border: 1px solid var(--border); }
+.mode-switch button { height: 26px; padding: 0 12px; border: 0; border-radius: 13px; background: transparent; color: var(--text-2); cursor: pointer; font-size: 12px; transition: background-color 120ms, color 120ms; }
+.mode-switch button.on { background: var(--gold); color: #1a1400; font-weight: 700; }
+.mode-switch button.on.ce { background: var(--warn); color: #1d1200; }
+.ce-publisher { padding: 10px 12px; margin: 8px 0; border-color: rgba(240, 160, 48, 0.35); }

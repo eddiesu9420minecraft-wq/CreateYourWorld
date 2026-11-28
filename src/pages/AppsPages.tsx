@@ -1,11 +1,11 @@
-import { api, ACTIVE_STATES, formatBytes, formatDate, type ProductView } from "../api";
+import { api, ACTIVE_STATES, errText, formatBytes, formatDate, type CeStatus, type ProductView } from "../api";
 import { PikaraLogo } from "@pikara/splash";
 import { useStore } from "../store";
 import { ProductGlyph } from "../components/Icon";
 import { ProductActions, ProductCard } from "../components/Product";
 import { Badge, Button, Empty, PageHeader, VerifyBadges, VerifyDetails, useConfirm } from "../components/ui";
 import type { Page } from "../App";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SelfUpdateCard } from "../components/SelfUpdateCard";
 import { StaggerItem } from "../motion";
 
@@ -15,8 +15,37 @@ function matches(p: ProductView, q: string) {
   return [p.name, p.tagline, p.description].some((x) => x.toLowerCase().includes(s));
 }
 
+/** CE index state: the community catalog is only shown when its signature verified with the CE root key. */
+function CeIndexBanner() {
+  const { toast, refresh } = useStore();
+  const [st, setSt] = useState<CeStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.ceStatus().then(setSt).catch(() => {}); }, []);
+  const reload = async () => {
+    setBusy(true);
+    try { setSt(await api.ceRefresh()); await refresh(false); toast("ok", "已更新並驗證 CE 社群軟體庫"); }
+    catch (e) { toast("error", errText(e)); api.ceStatus().then(setSt).catch(() => {}); }
+    finally { setBusy(false); }
+  };
+  if (!st) return null;
+  return (
+    <div className={`callout small mt-16${st.loaded ? "" : " warn"}`}>
+      <div className="row gap-8">
+        <span className="grow">
+          {!st.rootConfigured ? "CE 平台根金鑰尚未設定：無法驗證社群軟體索引，因此不會顯示或安裝任何社群軟體。"
+            : st.loaded ? `社群軟體索引已驗證（序號 ${st.sequence}，${st.packages} 個軟體）。每個檔案安裝前都會驗證作者簽章。`
+            : st.error ?? "尚未取得社群軟體索引。"}
+        </span>
+        {st.rootConfigured && <Button small icon="refresh" disabled={busy} onClick={reload}>重新整理社群軟體庫</Button>}
+      </div>
+      {st.dropped.length > 0 && <div className="muted mt-8">已排除 {st.dropped.length} 個不符合規則的項目。</div>}
+    </div>
+  );
+}
+
 export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: string) => void }) {
-  const { products, jobs } = useStore();
+  const { products, jobs, settings } = useStore();
+  const ce = settings?.mode === "ce";
   const installed = products.filter((p) => p.installed).length;
   const updates = products.filter((p) => p.update).length;
   const active = jobs.filter((j) => ACTIVE_STATES.includes(j.state)).length;
@@ -30,7 +59,7 @@ export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: s
     <div className="page">
       <section className="hero">
         <div className="hero-text">
-          <div className="hero-eyebrow">pikara 全家桶 · 官方軟體中心</div>
+          <div className="hero-eyebrow">{ce ? "CYW-CE 社群模式 · 第三方作者發布的軟體（非 Pikara 官方軟體）" : "pikara 全家桶 · 官方軟體中心"}</div>
           <h1 className="hero-title">Create Your World.</h1>
           <div className="hero-sub">Free Forever. <span className="muted">永遠免費 · 無訂閱 · 無付費解鎖 · 無強制廣告</span></div>
           <div className="row gap-8 mt-16">
@@ -40,6 +69,7 @@ export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: s
         </div>
         <PikaraLogo size={168} className="hero-logo" />
       </section>
+      {ce && <CeIndexBanner />}
 
       <div className="stats">
         {([["installed", installed, "已安裝"], ["updates", updates, "可更新"], ["downloads", active, "下載中"], ["apps", products.length, "產品"]] as const).map(([to, n, label], i) => (

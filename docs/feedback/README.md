@@ -111,10 +111,30 @@ $env:PIKARA_CYW_FEEDBACK_API = "http://127.0.0.1:8787"
 ```
 本機開發用的後端提供「本機開發登入」，可以不經 GitHub 以任意角色登入。正式環境（`ENVIRONMENT=production`）中這個端點會回傳 404。
 
-## 部署前需要你批准的事項（都尚未執行）
-1. 建立 Cloudflare 帳號／Worker、D1 資料庫與 R2 bucket（免費方案即可），並套用 `migrations/`。
-2. 建立 GitHub OAuth App（只需 Client ID，開啟 Device Flow），把 Client ID 填入 `wrangler.toml`。
-3. 建立同步用的 GitHub Token（建議用 fine-grained Token 或 GitHub App，只開 Issues 讀寫），並以 `wrangler secret put GITHUB_TOKEN` 存入 Worker。
-4. 設定 `GITHUB_WEBHOOK_SECRET`，並在各 repo 新增 Webhook（issues、issue_comment、release）。這屬於 repo 設定變更。
-5. 在 `MAINTAINER_LOGINS` 填入維護者帳號。
-6. 以 `CYW_FEEDBACK_API=https://<worker 網址>` 建置 CYW，或讓使用者設定 `PIKARA_CYW_FEEDBACK_API`。
+## 部署前需要你批准的事項（全部尚未執行）
+
+目前沒有建立任何雲端資源、帳號、網域、金鑰或 Secret。下表每一項都需要你個人批准。凡是涉及登入你自己帳號的步驟（例如 `wrangler login`），都由你本人執行。
+
+| # | 項目 | 用途／存放的資料 | 費用（2026-11 公開資訊，請以官方頁面為準） |
+|---|---|---|---|
+| 1 | Cloudflare 帳號，以及**正式／測試兩套** Worker（`cyw-api`、`cyw-api-staging`） | API 本身，不保存資料 | Workers Free：每天 10 萬次請求 |
+| 2 | D1 資料庫 ×2（prod／staging） | 帳號（Email、Argon2id 雜湊）、裝置、反饋、留言、投票、同意紀錄、CE 軟體與審核、稽核紀錄、速率限制計數（≤ 48 h） | D1 Free：5 GB |
+| 3 | R2 bucket ×2 | 反饋附件（截圖、日誌） | R2 Free：10 GB、不收出流量費 |
+| 4 | 自訂網域（例如 `api.<你的網域>`），並設定 `PUBLIC_BASE_URL` | 人機驗證頁、Email 連結 | 依網域註冊商 |
+| 5 | Cloudflare Turnstile site key／secret | 註冊、登入、忘記密碼時的人機驗證 | 免費 |
+| 6 | Resend 帳號＋寄件網域 DNS（SPF／DKIM）＋`RESEND_API_KEY`、`MAIL_FROM` | 驗證信、重設密碼信 | Free：每月 3,000 封、每天 100 封 |
+| 7 | GitHub OAuth App（只需 Client ID，啟用 Device Flow） | 選用：以 GitHub 登入、驗證軟體所有權 | 免費 |
+| 8 | GitHub 同步用 Token（建議 fine-grained，只開 Issues 讀寫）→ `GITHUB_TOKEN` | 官方反饋板的 Issues 雙向同步 | 免費 |
+| 9 | 各官方 repo 的 Webhook＋`GITHUB_WEBHOOK_SECRET`（**屬於 repo 設定變更**） | Issue 留言、關閉、release 回寫 | 免費 |
+| 10 | `IP_HASH_SECRET`、`TOTP_ENCRYPTION_KEY`（隨機產生） | IP 雜湊（每日輪替、不保存原始 IP）、TOTP 密鑰加密 | — |
+| 11 | **CE 平台根金鑰**（minisign）：私鑰 → `CE_ROOT_SIGNING_KEY`，公鑰 → `pikara_secure::keys::CE_ROOT_PUBKEY` | 簽署 CE 軟體索引與社群條款；未設定前無法安裝任何 CE 軟體 | — |
+| 12 | `OFFICIAL_MAINTAINER_USER_IDS`（你的帳號 user_id） | 官方維護者初始名單 | — |
+| 13 | 部署後以 `CYW_FEEDBACK_API=https://<網域>` 建置 CYW | 讓 App 連到正式服務 | — |
+
+需要你決定的設計選擇：
+- **官方條款簽章**：App 以 **Pikara 發布金鑰** 驗證官方條款清單。建議由 Owner 離線簽署清單後，只把「清單＋簽章」放上伺服器，**不要**把 Pikara 私鑰放進 Worker：`OFFICIAL_LEGAL_SIGNING_KEY` 應保持空白。這需要再加一個小變更，讓伺服器提供預先簽好的清單。目前在本機，官方條款的遠端更新會正確地被拒絕。
+- **CE 根金鑰放在線上**：Worker 會即時產生 CE 索引，因此需要持有根私鑰。如果 Worker 被入侵，攻擊者就能偽造 CE 索引。另一種做法是由審核者離線簽署索引，安全性較高，但流程較慢。
+- **條款全文的遠端更新**：伺服器目前只提供已簽章的清單，沒有提供條款全文的端點（App 會呼叫 `/v1/legal/docs/:doc/:lang/:version`）。在補上這個端點之前，條款只能隨 App 版本更新。
+- 所有法律文件都是**草稿**：營運主體、聯絡方式、保存期限、管轄法院都必須由 Owner 填寫，並建議經律師審閱。
+
+備份：見 `docs/privacy/BACKUP_AND_ENVIRONMENTS.md`（`wrangler d1 export` → `age` 加密 → 私人空間）。正式環境的資料**不得**放上 GitHub。

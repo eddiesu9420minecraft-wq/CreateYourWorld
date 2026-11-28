@@ -8,6 +8,8 @@ export class ApiError extends Error {
     public readonly code: string,
     message: string,
     public readonly headers: Record<string, string> = {},
+    /** extra fields merged into the error object (e.g. `url` for external_tracker, `reasons`) */
+    public readonly extra: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -27,12 +29,30 @@ export function json(data: unknown, status = 200, headers: Record<string, string
   });
 }
 
+/** HTML page (only the human-check page); a strict CSP that allows the Turnstile widget only. */
+export function html(body: string, nonce: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Frame-Options": "DENY",
+      "Content-Security-Policy":
+        `default-src 'none'; script-src 'nonce-${nonce}' https://challenges.cloudflare.com; ` +
+        "frame-src https://challenges.cloudflare.com; connect-src 'self'; style-src 'unsafe-inline'; " +
+        "base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    },
+  });
+}
+
 export function noContent(): Response {
   return new Response(null, { status: 204, headers: { ...SECURITY_HEADERS } });
 }
 
 export function errorResponse(err: ApiError): Response {
-  return json({ error: { code: err.code, message: err.message } }, err.status, err.headers);
+  return json({ error: { ...err.extra, code: err.code, message: err.message } }, err.status, err.headers);
 }
 
 /** Reads at most `max` bytes from the request body; throws 413 when the body is larger. */

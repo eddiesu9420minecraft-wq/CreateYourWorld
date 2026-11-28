@@ -8,6 +8,7 @@ let dev: Session;
 let issueNo = 1000 + Math.floor(Math.random() * 100000);
 
 beforeAll(async () => {
+  await login("maintainer", BOOTSTRAP_MAINTAINER); // linked GitHub login "boss-maintainer"
   author = await login("user");
   dev = await login("developer");
 });

@@ -255,3 +255,76 @@
 - 真正的 GitHub 裝置登入，以及對真實 GitHub 的 Issues 雙向同步：需要 OAuth App、GitHub Token 與 Webhook Secret，必須等你批准後才會建立。目前只以模擬的 GitHub 測試。
 - 部署到 Cloudflare（Worker、D1、R2）：尚未進行，需要批准。
 - CYWS 端的整合：已將任務 API 合約傳給 CYWS 工作階段，尚未收到回覆。
+
+## 2026-11-28（晚）· 官方／CE 雙模式、CYW 帳號、開發者中心、法律與隱私、防濫用 · Windows 11 x64
+
+範圍：同一個 App，同時內建兩套信任系統。軟體來源（official／ce）在建立索引項目、下載工作、安裝紀錄時就固定，並決定信任根；介面模式只決定預設顯示的內容。後端（Cloudflare Worker＋D1＋R2）只在本機執行，沒有建立任何雲端資源。
+
+### 自動化測試（實際執行結果）
+- `services/feedback`：**18 個檔案、228 項全數通過**（workerd，本機 D1／R2）。`typecheck` 通過。
+  - 帳號生命週期：Argon2id、TOTP（RFC 6238）、refresh 輪替；重複使用舊 refresh 會撤銷該裝置。
+  - 安全驗證（step-up）。只有伺服器能設定徽章。公開資料不含 Email／IP。資料匯出與刪除。
+  - 防濫用：
+    - 每個 IP 每天最多註冊 3 個帳號，之後回傳 429＋Retry-After；
+    - 並行請求只有剛好上限數量成功；
+    - 漸進式冷卻，且共用 IP 不會誤鎖其他使用者；
+    - 每日輪替的 IP HMAC。
+  - CE：
+    - 保留名稱；作者金鑰審核，換金鑰須重新審核；
+    - 發布前驗證 GitHub 發布檔與 minisign 簽章，未簽章或簽錯金鑰都會被拒絕；
+    - 審核者不能審自己的軟體；
+    - 已簽章的 CE 索引與序號；
+    - 宣告欄位（cyw.declarations/v1）；任務游標與 ETag。
+  - 反饋板隔離：作者 A／作者 B／官方板互相隔離；私密安全回報只有收件者看得到。
+  - 本次端到端測試發現並修正：命名空間 `pikara-tools` 原本被接受，但客戶端規定以 pikara／createyourworld／runx 開頭的名稱都保留，兩邊不一致。已改為一致並加上測試。另修正：新建軟體回傳的 owner.json 範例缺少 user_id。
+- `cargo test`：
+  - cyw-core **75 項**通過。新增項目：
+    - 來源與 ID 規則、官方軟體清單拒收 CE 項目；
+    - CE 索引簽章、竄改與重放、項目規則；
+    - 工作綁定來源（官方或 CE 模式都一樣）；
+    - 互相簽署的檔案被拒：官方檔案用 CE 金鑰、CE 檔案用官方金鑰、CE 根金鑰簽的更新清單；
+    - 帳號：只把 refresh token 存入憑證儲存區、2FA、輪替與撤銷、工作階段不跨後端、step-up；
+    - 法律：21 份內嵌草稿雜湊、同意紀錄、遠端條款更新必須使用正確簽章與雜湊。
+  - **跨實作驗證**：Worker 簽署的 CE 索引能在 Rust（`minisign-verify`）通過驗證；改一個位元組或換一把根金鑰都會失敗。
+  - 依跨實作測試結果修正客戶端：作者能否出現在索引中，取決於「作者金鑰已審核」，「開發者已驗證」徽章只用於顯示。
+  - 其他：cyw-cli 6＋12 項（新增 `cyw mode` 持久化、`cyw legal` 不能接受條款），pikara-secure 16 項，src-tauri 1 項。
+  - `tsc`、`vite build`、`tools/legal/manifest.mjs --check` 都通過。
+
+### GUI 端到端（真實視窗＋真實本機 API＋真實 `cyw` CLI）
+- 方式：
+  - 執行 `tools/test/cyw-online-e2e.mjs`。
+  - App 在看不見的桌面上執行，使用隔離資料夾 `D:\t\cyw-online\data`。
+  - 以 debug 限定的 `PIKARA_CYW_CE_TEST_ROOT` 信任一次性的 CE 根金鑰；release 版會忽略這個變數。
+- 結果：**58／58 通過，沒有主控台錯誤**（`docs/feedback/online-e2e-report.json`；截圖在 `docs/screenshots/online/`）。
+  - 帳號：refresh token 存於 Windows 認證管理員，登出時移除。
+  - 註冊：
+    - 缺少隱私權政策或文件雜湊不符都會被拒；
+    - 回覆不透露帳號是否已存在；
+    - Email 驗證前無法登入，密碼錯誤會被拒；
+    - 同意紀錄含版本、雜湊與時間；
+    - 公開個人頁不含 Email。
+  - 官方反饋：預覽顯示收件者，同意文字寫明收件者，敏感資料已遮蔽。私密安全回報不會出現在公開列表。
+  - 權限：一般使用者無法改狀態、讀管理資料或審核 CE；橋接無法略過預覽流程。
+  - **下載中切換模式**：
+    - 官方 runX 從 GitHub 真實下載途中切到 CE（社群守則預設未勾選），工作仍保持 official 來源；
+    - CLI 立刻看到 `ce`；之後 `cyw mode official` 讓視窗即時切回，不需重新啟動；
+    - 下載完成並以原本的來源驗證，安裝紀錄標示 official。
+  - CE 索引以 CE 根金鑰驗證通過；CE 首頁標示「非 Pikara 官方軟體」。
+  - 開發者中心：
+    - 開發者協議與發布規範需逐份勾選；
+    - 保留的命名空間被拒（修正後）；
+    - 換金鑰需要 step-up；
+    - 軟體 ID 為 `ce:<ns>/<Name>`，不能使用官方軟體名稱；
+    - 未通過驗證的上架申請被拒並列出原因；
+    - 非審核者無法開啟審核佇列。
+  - 隱私中心：
+    - 資料清單已內嵌；資料匯出到「下載」資料夾；
+    - 遙測預設關閉；
+    - 未用 Pikara 金鑰簽章的官方條款更新被拒。
+- 動畫：`ui-motion.mjs` 26／26。
+
+### 未驗證／限制
+- 真實的 CE 安裝（下載作者簽章的檔案）：需要在 GitHub 建立公開 repo 與 release，屬於對外動作，未執行。CE 驗證路徑以 Rust 測試與跨實作驗證涵蓋。
+- 真實的 Resend 寄信、Turnstile、GitHub OAuth 與 Issues 同步：需要雲端帳號與金鑰，需你批准。目前以本機 dev 信箱、測試金鑰與模擬的 GitHub 測試。
+- macOS（Keychain）／Linux（Secret Service）的憑證儲存：本機無此平台，交由 CI 的 4 平台矩陣驗證（CI 已加裝 libdbus）。
+- 完整 git 歷史的機密掃描用 Node 掃描器完成：0 個真實憑證，33 個測試用假值都已列入允許清單。gitleaks 沒有安裝（需要下載），CI 中的 gitleaks 會以 release checksum 驗證後執行。
