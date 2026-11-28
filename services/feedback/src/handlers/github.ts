@@ -39,7 +39,7 @@ export async function linkGitHub(c: Ctx) {
   }
   if (fb.github_number !== null) throw new ApiError(409, "already_linked", "Feedback is already linked to an issue");
   const product = products(c.env)[fb.product];
-  if (!product) throw new ApiError(400, "invalid_body", "Product has no repository configured");
+  if (!product?.repo) throw new ApiError(409, "no_repository", "This product has no public repository; feedback stays in CYW");
   if (!c.env.GITHUB_TOKEN) throw new ApiError(503, "not_configured", "GitHub sync is not configured on this server");
   let issue: { number: number; html_url: string };
   try {
@@ -163,7 +163,7 @@ export async function webhook(c: Ctx) {
     if (!senderUser || !(await rolesOf(c.env, senderUser.id)).has("official_maintainer")) {
       return json({ ok: true, ignored: "sender_not_maintainer" });
     }
-    const productEntry = Object.values(products(c.env)).find((p) => repo && p.repo.toLowerCase() === repo.toLowerCase());
+    const productEntry = Object.values(products(c.env)).find((p) => repo && p.repo !== null && p.repo.toLowerCase() === repo.toLowerCase());
     if (!productEntry) return json({ ok: true, ignored: "unknown_repo" });
     const release = obj(payload.release);
     const version = str(release.tag_name);

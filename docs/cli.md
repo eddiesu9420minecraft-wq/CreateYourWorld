@@ -119,3 +119,17 @@ cyw completions powershell | Out-String | Invoke-Expression
 cyw completions bash > ~/.local/share/bash-completion/completions/cyw
 cyw completions zsh > "${fpath[1]}/_cyw"
 ```
+
+## 反饋：`cyw feedback <ProductId>`（供官方產品 App 使用）
+
+```
+cyw feedback <ProductId> [--terminal]
+create-your-world --open-feedback <ProductId>
+```
+
+- `<ProductId>`：官方產品 ID，不分大小寫：`CreateYourWorld`、`PikaraScienceStudio`、`runX`，以及尚未上架的官方產品 `VeyraEngine`。只會和程式內建的官方清單比對，不接受 CE ID、網址或路徑；未知的 ID 回傳結束碼 3。
+- 有桌面環境且 `cyw` 旁邊有 CYW 視窗程式時：會執行 `create-your-world --open-feedback <ProductId>`，開啟「反饋中心」並預先選好該產品。如果 CYW 已在執行，就把它帶到前景，不會再開第二個（single-instance）。
+- `--terminal`、SSH 或沒有桌面時：在終端機中走同樣的「填寫 → 自動遮蔽 → 完整預覽（含收件者）→ 輸入 `SEND` 才上傳」流程。
+  - `--yes` **永遠不能**代替上傳同意；不是互動式終端機時回傳結束碼 2。
+- 線上服務未設定或未登入時，**不會送出任何資料**，只會印出官方回報頁面（產品有公開 repo 時）；JSON 輸出為 `{"sent": false, "link": …}`。
+- 一律不會假裝已送出。

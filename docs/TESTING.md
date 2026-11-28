@@ -393,3 +393,16 @@
 ### 未驗證／需要你操作
 - 實際的離線簽章儀式（你的 Pikara 金鑰、CE 根）以及刪除 Actions secrets，都需要你本人執行。
 - 真正的 CE 安裝（公開且已簽章的 GitHub release）、Resend、Turnstile、OAuth：沒有建立任何雲端或付費資源。
+
+## 2026-11-29 · 從官方產品 App 開啟反饋：`--open-feedback`／`cyw feedback` · Windows 11 x64
+- 自動化測試：
+  - Worker 20 個檔案、241 項通過。新增：沒有公開 repo 的官方產品（VeyraEngine）可以接受反饋，但 GitHub 同步、任務、發布紀錄都回傳 409 `no_repository`。
+  - cyw-core 81 項通過（新增官方產品 ID 驗證：只接受內建的官方產品，拒絕 CE ID、網址、路徑與注入字串）。
+  - cyw-cli 6＋13 項通過（新增：未知或 CE ID 回傳 3；非互動式終端機即使加上 `--yes` 也回傳 2、不送出，並附上官方連結）。
+  - src-tauri 2 項通過；`tsc` 通過。
+- GUI 實測（看不見的桌面，debug 版）：
+  - 第二次執行 `--open-feedback runX`：程序以結束碼 0 結束，原本的 CYW 進入反饋頁並開啟撰寫視窗，預選 runX；全程只有 1 個程序。
+  - 第二次執行 `--open-feedback ce:alice/Evil`：被拒絕，畫面不變。
+  - 第一次啟動就帶 `--open-feedback PikaraScienceStudio`：直接開啟撰寫視窗並預選該產品。
+    - 測試中發現的錯誤：殼層元件在設定載入期間會重新掛載，導致請求遺失。已改成等設定載入後才取用請求。
+  - 已有一則反饋正在撰寫時，又收到另一個產品的請求：保留原本的草稿並提示原因；關閉草稿後再次請求，就會開啟新的產品。

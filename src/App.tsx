@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { ACTIVE_STATES, ARCH_LABEL, OS_LABEL, api, errText, fb, type Mode } from "./api";
 import { PikaraLogo, RevealOverlay } from "@pikara/splash";
 import { MAIN_BACKGROUND, splashBridge, transport } from "./splash";
@@ -86,6 +88,33 @@ function ShellInner() {
   // the Developer Center exists only in CE mode
   useEffect(() => { if (!ce && page === "developer") setPage("home"); }, [ce, page]);
   const report = useCallback((i: ComposeIntent) => { setIntent(i); setPage("feedback"); }, []);
+  // A product app asked CYW to open its feedback (`create-your-world --open-feedback <ProductId>`, validated in
+  // Rust against compiled-in official products). Official products report to the official board, so the
+  // official catalog is shown; nothing is sent until the user previews and confirms.
+  const notify = toast;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  useEffect(() => {
+    const open = async (o: { product: string; name: string }) => {
+      if (settingsRef.current?.mode === "ce") { await api.setMode("official").catch(() => {}); notify("info", "已切換到官方模式以回報官方軟體"); }
+      report({ visibility: "public", product: o.product });
+      notify("info", `回報 ${o.name} 的問題：上傳前會先讓你預覽並確認`);
+    };
+    const un = listen<{ product: string; name: string }>("cyw://open-feedback", (e) => { void open(e.payload); });
+    return () => { un.then((f) => f()); };
+  }, [report, notify]);
+  // The request this process was started with is taken only once settings have loaded: the shell re-mounts
+  // while they load, and a request handled by the discarded mount would be lost.
+  const settingsLoaded = !!settings;
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    invoke<{ product: string; name: string } | null>("take_open_feedback").then((o) => {
+      if (!o) return;
+      if (settingsRef.current?.mode === "ce") void api.setMode("official").catch(() => {});
+      report({ visibility: "public", product: o.product });
+      notify("info", `回報 ${o.name} 的問題：上傳前會先讓你預覽並確認`);
+    }).catch(() => {});
+  }, [settingsLoaded, report, notify]);
   const search = (q: string) => {
     setQuery(q);
     if (q && page !== "apps" && page !== "installed") setPage("apps");

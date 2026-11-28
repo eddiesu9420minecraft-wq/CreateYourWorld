@@ -53,9 +53,22 @@ export function FeedbackPage({ unread, onUnread, go, intent, onIntentDone }: {
 
   useEffect(() => { fb.products(mode).then(setProducts).catch(() => setProducts([])); }, [mode]);
   useEffect(() => { setReload((n) => n + 1); }, [status?.signedIn, status?.user?.user_id]);
+  // The intent is cleared only when the compose window closes: the page can be mounted more than once while the
+  // app is starting (page transition), and an intent consumed by a discarded mount would be lost.
+  const { toast: tell } = useStore();
+  const composeRef = useRef(compose);
+  composeRef.current = compose;
   useEffect(() => {
-    if (intent) { setCompose(intent); onIntentDone?.(); }
-  }, [intent, onIntentDone]);
+    if (!intent) return;
+    const cur = composeRef.current;
+    // never throw away a report the user is writing: keep it and say why the new request waits
+    if (cur && cur !== intent && cur.product && intent.product && cur.product !== intent.product) {
+      tell("info", "你正在撰寫另一則反饋；送出或關閉後，再從該軟體重新開啟回報");
+      return;
+    }
+    setCompose(intent);
+  }, [intent, tell]);
+  const closeCompose = () => { setCompose(null); onIntentDone?.(); };
 
   const user = useMemo(() => toFbUser(status?.signedIn ? status.user : null), [status]);
   const staff = rank(user) >= 1;
@@ -97,8 +110,8 @@ export function FeedbackPage({ unread, onUnread, go, intent, onIntentDone }: {
       {tab === "notifications" && user && <Notifications onOpen={setOpenId} onUnread={onUnread} />}
 
       <AnimatePresence>
-        {compose && <ComposeModal key="compose" products={products} status={status} initial={compose} go={go} onClose={() => setCompose(null)}
-          onSubmitted={(id) => { setCompose(null); setReload((n) => n + 1); setOpenId(id); }} />}
+        {compose && <ComposeModal key="compose" products={products} status={status} initial={compose} go={go} onClose={closeCompose}
+          onSubmitted={(id) => { closeCompose(); setReload((n) => n + 1); setOpenId(id); }} />}
         {openId && <FeedbackDetail key={openId} id={openId} user={user} productName={productName} onClose={() => { setOpenId(null); setReload((n) => n + 1); }} />}
       </AnimatePresence>
     </div>

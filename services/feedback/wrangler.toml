@@ -52,7 +52,7 @@ CE_SIGNING_CERT = ""
 # CE revocation list, issued OFFLINE by the CE root:
 #   {"list":"<JSON {version:1, type:\"cyw-ce-revocations\", sequence, issued_at, revoked:[{serial, key_id, reason}]}>","signature":"<minisign by CE root>"}
 CE_REVOCATIONS = ""
-PRODUCTS = '''{"PikaraScienceStudio":{"name":"Pikara Science Studio","repo":"eddiesu9420minecraft-wq/PikaraScienceStudio"},"runX":{"name":"runX","repo":"eddiesu9420minecraft-wq/runX"},"CreateYourWorld":{"name":"Create Your World","repo":"eddiesu9420minecraft-wq/CreateYourWorld"},"CreateYourWorldStudio":{"name":"Create Your World Studio","repo":"eddiesu9420minecraft-wq/CreateYourWorldStudio"}}'''
+PRODUCTS = '''{"PikaraScienceStudio":{"name":"Pikara Science Studio","repo":"eddiesu9420minecraft-wq/PikaraScienceStudio"},"runX":{"name":"runX","repo":"eddiesu9420minecraft-wq/runX"},"CreateYourWorld":{"name":"Create Your World","repo":"eddiesu9420minecraft-wq/CreateYourWorld"},"CreateYourWorldStudio":{"name":"Create Your World Studio","repo":"eddiesu9420minecraft-wq/CreateYourWorldStudio"},"VeyraEngine":{"name":"Veyra Engine","repo":null}}'''
 
 # Secrets (documented only, never set here; `wrangler secret put` only after the user approves deployment):
 #   GITHUB_TOKEN                - creates/comments/closes issues in the product repos; reads CE releases

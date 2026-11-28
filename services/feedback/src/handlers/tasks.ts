@@ -148,7 +148,7 @@ export async function createTask(c: Ctx) {
     throw new ApiError(400, "invalid_body", "agent_allowed must be a boolean");
   }
   const product = products(c.env)[fb.product];
-  if (!product) throw new ApiError(400, "invalid_body", "Product has no repository configured");
+  if (!product?.repo) throw new ApiError(409, "no_repository", "This product has no public repository yet; tasks need one");
   const id = crypto.randomUUID();
   const t = now();
   await c.env.DB.batch([

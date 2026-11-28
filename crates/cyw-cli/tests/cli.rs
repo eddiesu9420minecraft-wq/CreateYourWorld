@@ -215,3 +215,22 @@ fn legal_documents_can_be_read_but_never_accepted_from_the_cli() {
     }
     assert!(!e.dir.join("legal").join("consents.json").exists(), "no consent is ever recorded by the CLI, even with --yes");
 }
+
+#[test]
+fn feedback_validates_the_product_and_never_uploads_without_an_interactive_confirmation() {
+    let e = Env::new("feedback");
+    for bad in ["EvilApp", "ce:alice/Hello", "https://evil.example", "runX;calc"] {
+        assert_eq!(e.run(&["feedback", bad]).status.code(), Some(3), "{bad}");
+    }
+    // piped / non-interactive: refused even with --yes; nothing sent; the official link is offered
+    let o = e.run(&["--json", "--yes", "feedback", "runx", "--terminal"]);
+    assert_eq!(o.status.code(), Some(2), "{}", s(&o.stderr));
+    let v = json(&o);
+    assert_eq!(v["sent"], false);
+    assert_eq!(v["product"], "runX");
+    assert_eq!(v["link"], "https://github.com/eddiesu9420minecraft-wq/runX/issues");
+    // an official product without a public repo yet resolves, but has no link
+    let v = json(&e.run(&["--json", "feedback", "VeyraEngine", "--terminal"]));
+    assert_eq!(v["product"], "VeyraEngine");
+    assert!(v["link"].is_null());
+}

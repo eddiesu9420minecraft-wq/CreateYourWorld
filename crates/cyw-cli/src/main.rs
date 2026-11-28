@@ -6,6 +6,7 @@
 //! animation without a TTY, a cross-process lock shared with the GUI.
 
 mod args;
+mod feedback;
 mod i18n;
 mod out;
 mod plugins;
@@ -136,6 +137,15 @@ enum Cmd {
         /// zh-TW, zh-CN or en
         #[arg(long = "doc-lang", default_value = "zh-TW")]
         doc_lang: String,
+    },
+    /// Report a problem with an official product: opens the CYW window, or runs the preview-and-consent flow in
+    /// the terminal (`--terminal`, SSH, headless). Uploading always needs a typed confirmation; `--yes` never gives it.
+    Feedback {
+        /// Official product id, e.g. CreateYourWorld, PikaraScienceStudio, runX, VeyraEngine
+        product: String,
+        /// Use the terminal flow even when the CYW window is available
+        #[arg(long)]
+        terminal: bool,
     },
     /// Official / CE community mode: `cyw mode ce`, `cyw mode official`, `cyw mode status` (shared with the app)
     Mode {
@@ -358,6 +368,7 @@ async fn dispatch(cmd: Cmd, out: &Out) -> anyhow::Result<(i32, Value)> {
         Cmd::Info { name } => info_cmd(&core, out, &name).await,
         Cmd::Mode { action } => mode_cmd(&core, out, action),
         Cmd::Legal { doc, doc_lang } => legal_cmd(&core, out, doc, &doc_lang),
+        Cmd::Feedback { product, terminal } => feedback::run(&core, out, &product, terminal).await,
         Cmd::Doctor => doctor(&core, out).await,
         Cmd::SelfCmd { cmd: SelfCmd::Update { version } } => self_update(&core, &app, out, version).await,
         Cmd::SelfCmd { cmd: SelfCmd::Versions } => self_versions(&core, &app, out).await,

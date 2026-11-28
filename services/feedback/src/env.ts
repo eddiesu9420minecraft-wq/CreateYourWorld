@@ -40,7 +40,9 @@ export interface Env {
 export interface Product {
   id: string;
   name: string;
-  repo: string;
+  /** `owner/name`, or null for an official product without a public repository yet (feedback only; no GitHub
+   * sync, tasks or release records until it has one). */
+  repo: string | null;
 }
 
 const REPO_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
@@ -57,8 +59,8 @@ export function products(env: Env): Record<string, Product> {
   for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
     if (typeof v !== "object" || v === null) continue;
     const { name, repo } = v as { name?: unknown; repo?: unknown };
-    if (typeof repo !== "string" || !REPO_RE.test(repo)) continue;
-    out[id] = { id, name: typeof name === "string" && name ? name : id, repo };
+    if (repo !== null && (typeof repo !== "string" || !REPO_RE.test(repo))) continue;
+    out[id] = { id, name: typeof name === "string" && name ? name : id, repo: repo as string | null };
   }
   return out;
 }

@@ -586,6 +586,7 @@ fn feedback_products(core: State<'_, SharedCore>, mode: Option<source::Mode>) ->
     if mode == source::Mode::Official {
         v.push(FeedbackProduct { id: feedback::SELF_PRODUCT.into(), name: "Create Your World".into(), installed: Some(cyw_core::VERSION.into()), origin: source::Source::Official });
         v.extend(core.catalog.iter().map(|p| FeedbackProduct { id: p.id.clone(), name: p.name.clone(), installed: core.installed_app(&p.id).map(|a| a.current), origin: source::Source::Official }));
+        v.extend(feedback::OFFICIAL_UNLISTED.iter().map(|(id, name)| FeedbackProduct { id: id.to_string(), name: name.to_string(), installed: None, origin: source::Source::Official }));
     } else if let Some(i) = core.ce.read().unwrap().index.as_ref() {
         v.extend(i.software.iter().map(|s| FeedbackProduct { id: s.id.clone(), name: s.name.clone(), installed: core.installed_app(&s.id).map(|a| a.current), origin: source::Source::Ce }));
     }
@@ -774,9 +775,56 @@ async fn legal_check_updates(core: State<'_, SharedCore>, fb: State<'_, SharedFe
     };
     legal::accept_remote(&core.paths, &scope, &auth, &manifest, &signature, &fetched).map_err(online_err)
 }
+// ------------------------------------------------------------ open feedback from a product app ----
+// `create-your-world --open-feedback <ProductId>`: product apps (and `cyw feedback`) open CYW's Feedback page
+// preselected to their product. The id is validated against compiled-in official products only; it never becomes
+// a URL, a path or a command. A second launch is forwarded to the running instance (single-instance plugin).
+
+pub const OPEN_FEEDBACK_ARG: &str = "--open-feedback";
+
+/// The requested product id, if the arguments ask for one (unvalidated).
+pub fn open_feedback_arg(argv: &[String]) -> Option<String> {
+    let i = argv.iter().position(|a| a == OPEN_FEEDBACK_ARG)?;
+    argv.get(i + 1).map(|s| s.chars().take(80).collect())
+}
+
+#[derive(Default)]
+struct PendingOpen(std::sync::Mutex<Option<String>>);
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct OpenFeedback {
+    product: String,
+    name: String,
+}
+
+fn resolve_open(core: &hub::Core, raw: &str) -> Option<OpenFeedback> {
+    feedback::official_feedback_product(core, raw).map(|(product, name)| OpenFeedback { product, name })
+}
+
+/// The Feedback request this process was started with (taken once by the UI after it loads).
+#[tauri::command]
+fn take_open_feedback(core: State<'_, SharedCore>, pending: State<'_, PendingOpen>) -> Option<OpenFeedback> {
+    let raw = pending.0.lock().unwrap().take()?;
+    resolve_open(&core, &raw)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // must be registered first: a second process forwards its arguments here and exits
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            pikara_splash::focus(app);
+            if let (Some(raw), Some(core)) = (open_feedback_arg(&argv), app.try_state::<SharedCore>()) {
+                match resolve_open(&core, &raw) {
+                    Some(o) => {
+                        let _ = app.emit("cyw://open-feedback", o);
+                    }
+                    None => eprintln!("[cyw] --open-feedback: not an official product id"),
+                }
+            }
+        }))
+        .manage(PendingOpen(std::sync::Mutex::new(open_feedback_arg(&std::env::args().collect::<Vec<_>>()))))
         .plugin(tauri_plugin_opener::init())
         .plugin(pikara_splash::init(splash_config()))
         .setup(|app| {
@@ -819,6 +867,7 @@ pub fn run() {
             download_self_update,
             apply_self_update,
             network_status,
+            take_open_feedback,
             get_ce_products,
             ce_status,
             ce_refresh,
@@ -868,6 +917,18 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod open_feedback_tests {
+    #[test]
+    fn argument_parsing() {
+        let a = |v: &[&str]| super::open_feedback_arg(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(a(&["cyw.exe", "--open-feedback", "runX"]).as_deref(), Some("runX"));
+        assert_eq!(a(&["cyw.exe"]), None);
+        assert_eq!(a(&["cyw.exe", "--open-feedback"]), None);
+        assert_eq!(a(&["cyw.exe", "--open-feedback", &"x".repeat(500)]).map(|s| s.len()), Some(80));
+    }
 }
 
 #[cfg(test)]

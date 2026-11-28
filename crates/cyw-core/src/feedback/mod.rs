@@ -24,6 +24,32 @@ use std::time::{Duration, SystemTime};
 pub const CATEGORIES: &[&str] = &["bug", "feature", "performance", "compatibility", "general"];
 /// CYW itself can be reported on, besides every catalog product.
 pub const SELF_PRODUCT: &str = "CreateYourWorld";
+/// Official Pikara products that take feedback before they are listed in the catalog (no public repo yet).
+/// Compiled in: an app can't add itself here at run time. (id, display name)
+pub const OFFICIAL_UNLISTED: &[(&str, &str)] = &[("VeyraEngine", "Veyra Engine")];
+
+/// Resolve an untrusted product id (from a command line or another app) to a canonical **official** product id
+/// that can receive feedback: CYW itself, a catalog product, or a compiled-in unlisted official product.
+/// Case-insensitive, no aliases, no CE ids, no paths or URLs — anything else is `None`.
+pub fn official_feedback_product(core: &Core, raw: &str) -> Option<(String, String)> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 64 || !raw.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    if raw.eq_ignore_ascii_case(SELF_PRODUCT) {
+        return Some((SELF_PRODUCT.into(), "Create Your World".into()));
+    }
+    if let Some(p) = crate::ids::find(&core.catalog, raw) {
+        return Some((p.id.clone(), p.name.clone()));
+    }
+    OFFICIAL_UNLISTED.iter().find(|(id, _)| id.eq_ignore_ascii_case(raw)).map(|(id, n)| (id.to_string(), n.to_string()))
+}
+
+/// Where to report when the online service is unavailable: the product's own public issue tracker, if any.
+pub fn official_link(core: &Core, id: &str) -> Option<String> {
+    let repo = if id == SELF_PRODUCT { Some("eddiesu9420minecraft-wq/CreateYourWorld".to_string()) } else { core.catalog.iter().find(|p| p.id == id).and_then(|p| p.repo.clone()) };
+    repo.map(|r| format!("https://github.com/{r}/issues"))
+}
 const PREVIEW_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -419,6 +445,7 @@ impl Feedback {
 pub fn products(core: &Core) -> Vec<String> {
     let mut v = vec![SELF_PRODUCT.to_string()];
     v.extend(core.catalog.iter().map(|p| p.id.clone()));
+    v.extend(OFFICIAL_UNLISTED.iter().map(|(id, _)| id.to_string()));
     if let Some(i) = core.ce.read().unwrap().index.as_ref() {
         v.extend(i.software.iter().map(|s| s.id.clone()));
     }
@@ -476,3 +503,23 @@ pub fn diagnostics(core: &Core) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod product_tests {
+    use super::*;
+
+    #[test]
+    fn only_official_ids_resolve() {
+        let dir = crate::testhttp::tmpdir("offid");
+        let core = Core::new(crate::paths::Paths::for_test(&dir)).unwrap();
+        assert_eq!(official_feedback_product(&core, "runx").unwrap().0, "runX");
+        assert_eq!(official_feedback_product(&core, "createyourworld").unwrap().0, "CreateYourWorld");
+        assert_eq!(official_feedback_product(&core, "VEYRAENGINE").unwrap().0, "VeyraEngine");
+        for bad in ["", "ce:alice/Hello", "studio", "https://evil.example", "../runX", "runX;calc", "runX --x", "Pikara Science Studio", "VeyraEngine2"] {
+            assert!(official_feedback_product(&core, bad).is_none(), "{bad}");
+        }
+        assert_eq!(official_link(&core, "runX").as_deref(), Some("https://github.com/eddiesu9420minecraft-wq/runX/issues"));
+        assert!(official_link(&core, "VeyraEngine").is_none(), "no public repo yet");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

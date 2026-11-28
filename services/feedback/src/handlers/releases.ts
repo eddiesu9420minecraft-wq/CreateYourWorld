@@ -55,6 +55,7 @@ export async function postRelease(c: Ctx) {
     throw new ApiError(400, "invalid_body", "Unknown product");
   }
   const repo = catalog[productId].repo;
+  if (!repo) throw new ApiError(409, "no_repository", "This product has no public repository; releases can't be recorded");
   const version = requireString(body, "version", 1, 64);
   const url = body.url;
   const prefix = `https://github.com/${repo}/releases/tag/`.toLowerCase();
