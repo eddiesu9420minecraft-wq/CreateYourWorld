@@ -71,7 +71,7 @@
   {
    "name": "verification mail delivered (dev mailbox)",
    "pass": true,
-   "detail": "請在 Create Your World 中輸入以下驗證碼以完成註冊（24 小時內有效）：\n\nc9QDVqbjUw8yCjuXik7turQzuJNs4accSaw_2DS_Noo\n\n或開啟：http://127.0.0.1:8787/v1/account/verify-email?token=c9QDVqbjUw8yCjuXik7turQzuJNs4accSaw_2DS_Noo\n\n如果不是你本人"
+   "detail": "<test mail body removed: contained a one-time verification code>"
   },
   {
    "name": "email verified",

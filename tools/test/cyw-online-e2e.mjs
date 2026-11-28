@@ -16,7 +16,10 @@ mkdirSync(shots, { recursive: true });
 const API = "http://127.0.0.1:8787";
 const sleep = (n) => new Promise((r) => setTimeout(r, n));
 const report = { checks: [], errors: [] };
-const ok = (name, pass, detail) => { report.checks.push({ name, pass: !!pass, ...(detail !== undefined ? { detail } : {}) }); if (!pass) console.error("FAIL", name, JSON.stringify(detail ?? "").slice(0, 400)); };
+// Reports are committed: one-time codes, tokens and session values must never appear in them.
+const scrub = (v) => JSON.parse(J(v ?? null).replace(/(token|code|session|access_token|refresh_token|step_up_token|mfa_token)(["=:\\]+)[A-Za-z0-9_\-.]{12,}/gi, "$1$2<redacted>"));
+const ok = (name, pass, detail) => { detail = detail === undefined ? undefined : scrub(detail);
+  report.checks.push({ name, pass: !!pass, ...(detail !== undefined ? { detail } : {}) }); if (!pass) console.error("FAIL", name, JSON.stringify(detail ?? "").slice(0, 400)); };
 const J = JSON.stringify;
 
 // ---- CDP ----
@@ -78,7 +81,7 @@ ok("login refused before email verification", !!loginUnverified.err && /verif|é©
 const mail = await api("GET", `/v1/dev/mailbox?to=${encodeURIComponent(email)}`);
 const bodyText = mail.body?.items?.[0]?.body ?? "";
 const token = (bodyText.match(/token=([A-Za-z0-9_\-]{16,})/) ?? bodyText.match(/([A-Za-z0-9_\-]{24,})/))?.[1];
-ok("verification mail delivered (dev mailbox)", !!token, bodyText.slice(0, 200));
+ok("verification mail delivered (dev mailbox)", !!token, { mailLength: bodyText.length }); // never put the code itself in the report
 const ver = await api("POST", "/v1/account/verify-email", { token });
 ok("email verified", ver.body?.verified === true, ver);
 const wrong = await invoke("account_login", { email, password: "wrong password 123", humanId: null });

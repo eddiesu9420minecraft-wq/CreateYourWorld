@@ -1,0 +1,9 @@
+# Exact findings that are known, reviewed and harmless. Each line is ONE fingerprint (commit:file:rule:line);
+# never add a wildcard. New findings still fail the scan.
+#
+# 2026-11-28 · adacc73 · docs/feedback/online-e2e-report.json:74
+#   A one-time email-verification code for a fictional test account (e2e-*@example.test) issued by a LOCAL
+#   development database (wrangler dev on 127.0.0.1, ENVIRONMENT=development) that has since been deleted.
+#   It never existed on any deployed service and cannot be used. The report was scrubbed in the next commit and
+#   the e2e script now redacts codes/tokens before writing reports. Kept in history (no force-push of a PR branch).
+adacc734aba77470b57cf949adb53f008816f771:docs/feedback/online-e2e-report.json:generic-api-key:74

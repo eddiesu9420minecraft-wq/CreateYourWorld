@@ -49,6 +49,7 @@ condition = "AND"
 paths = ['''^crates/cyw-core/src/feedback/(?:redact|tests|store)\.rs$''']
 regexes = [
   '''ghp_0123456789abcdefghijABCDEFGHIJ012345''',
+  '''0123456789abcdef''',  # redact.rs: fake value in the `authorization: token …` test
   '''gho_abcdefghijklmnopqrstuvwxyz0123''',
   '''github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz''',
   '''AKIAIOSFODNN7EXAMPLE''',
