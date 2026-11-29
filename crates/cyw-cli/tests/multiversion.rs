@@ -516,3 +516,28 @@ fn network_real_studio_versions_side_by_side() {
     ok(&["--yes", "uninstall", P]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Not a test: prepares an isolated CYW data folder with several installed versions for GUI checks
+/// (`CYW_MV_FIXTURE_DIR=<empty dir> cargo test --test multiversion prepare_gui_fixture -- --ignored`).
+/// Prints the environment the GUI must be started with. Nothing outside that folder is touched.
+#[test]
+#[ignore]
+fn prepare_gui_fixture() {
+    let Some(dir) = std::env::var_os("CYW_MV_FIXTURE_DIR") else { panic!("set CYW_MV_FIXTURE_DIR") };
+    let root = PathBuf::from(dir);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (catalog, releases) = make_releases(&root, RELEASES);
+    let e = Env { data: root.join("cyw-data"), app_data: root.join("app-own-data"), root: root.clone(), catalog, releases };
+    e.ok(&["install", &format!("{PRODUCT}@v1.0.0")]);
+    e.ok(&["install", &format!("{PRODUCT}@v1.1.0")]);
+    e.ok(&["install", &format!("{PRODUCT}@v2.1.0-beta.1")]);
+    e.ok(&["install", &format!("{PRODUCT}@v2.0.0"), "--use"]);
+    e.launch(&["run", PRODUCT, "--", "x"]);
+    e.launch(&["run", &format!("{PRODUCT}@v2.1.0-beta.1"), "--", "x"]);
+    println!("PIKARA_CYW_DATA_DIR={}", e.data.display());
+    println!("PIKARA_CYW_TEST_CATALOG={}", e.catalog.display());
+    println!("PIKARA_CYW_TEST_RELEASES={}", e.releases.display());
+    println!("CYW_FIXTURE_DATA={}", e.app_data.display());
+    std::mem::forget(e);
+}
