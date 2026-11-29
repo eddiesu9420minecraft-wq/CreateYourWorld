@@ -313,10 +313,10 @@ pub async fn enqueue_with(core: &SharedCore, app: &App, product_id: &str, tag: O
     Ok(id)
 }
 
-/// Only HTTPS GitHub URLs. Debug builds running an integration test with a local release folder
-/// (`PIKARA_CYW_TEST_RELEASES`) may also use `file:` URLs inside that folder; release builds never.
+/// Only HTTPS GitHub URLs. Test builds (debug or `test-feed`) with a test feed may also use `file:` URLs inside it;
+/// release builds never.
 fn check_asset_url(url: &str) -> anyhow::Result<()> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "test-feed"))]
     if crate::github::test_file_url(url).is_some() {
         return Ok(());
     }
@@ -583,7 +583,7 @@ pub fn trusted_product(core: &crate::hub::Core, info: &JobInfo) -> anyhow::Resul
 }
 
 async fn fetch_text(core: &SharedCore, url: &str) -> anyhow::Result<String> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "test-feed"))]
     if let Some(p) = crate::github::test_file_url(url) {
         return Ok(std::fs::read_to_string(p)?);
     }
@@ -642,7 +642,7 @@ pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManage
         jobs.with(info.id, false, |s| s.info.downloaded = have);
         return Ok(part);
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "test-feed"))]
     if let Some(src) = crate::github::test_file_url(&info.asset.url) {
         // integration tests: a local release folder stands in for GitHub (debug builds only)
         tokio::fs::copy(&src, &part).await?;

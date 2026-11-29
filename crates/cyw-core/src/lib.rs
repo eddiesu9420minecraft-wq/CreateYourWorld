@@ -33,6 +33,8 @@ pub mod verify;
 pub mod versions;
 pub mod dataguard;
 pub mod shared;
+#[cfg(any(debug_assertions, feature = "test-feed"))]
+pub mod testfeed;
 
 /// Create Your World version (the GUI and the CLI ship together and share it).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

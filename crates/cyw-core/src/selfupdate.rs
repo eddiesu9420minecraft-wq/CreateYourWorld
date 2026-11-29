@@ -208,7 +208,7 @@ fn release_pubkey() -> String {
 
 #[cfg(feature = "test-feed")]
 fn test_feed() -> Option<PathBuf> {
-    std::env::var_os("PIKARA_CYW_TEST_FEED").filter(|d| !d.is_empty()).map(PathBuf::from)
+    crate::testfeed::feed_dir()
 }
 
 /// Download the verified offer as CYW's own job (own store, worker, lock and events — not the product queue).

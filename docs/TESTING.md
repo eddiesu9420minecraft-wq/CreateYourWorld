@@ -429,3 +429,51 @@
 - **未驗證**：
   - macOS、Linux 實機 GUI。
   - 真正的 GitHub、Resend、Turnstile、Cloudflare：都沒有建立，也沒有連線。
+
+## 測試來源（test feed）：在不發布的情況下測試未發布的版本
+
+用途：在不建立 GitHub release、不更動公開 `update.json`、不使用 Pikara 金鑰的情況下，端到端測試「CYW 安裝、更新某個產品到它的 RC」或「CYW 自身更新」。
+
+- **只存在於測試用建置**：debug 版本，或加上 `--features test-feed` 建置的版本。正式版（`release.yml`、`rc.yml`）不啟用這個功能，`rc.yml` 也會檢查每個發布的 app 與 `cyw` 執行檔：只要出現 `PIKARA_CYW_TEST_FEED`、`PIKARA_CYW_TEST_RELEASES`、`PIKARA_CYW_TEST_CATALOG` 或 `PIKARA_CYW_SHARE_MIN`，該工作就會失敗。
+- 實測：
+  - 本機以 `cargo build --release` 建置的 `cyw.exe`，這些字串出現 0 次。
+  - 加上 `--features test-feed` 建置的版本則有出現。
+
+### 資料夾格式：`PIKARA_CYW_TEST_FEED=<資料夾>`
+
+| 路徑 | 內容 |
+| --- | --- |
+| `catalog.json` | 產品清單，格式同 `crates/cyw-core/catalog/products.json`。ID 與內建產品相同時（不分大小寫）會**取代**內建項目，例如給 `PikaraScienceStudio` 一把一次性的 `minisignPublicKey`；其他 ID 則新增。只接受官方產品：`ce:` ID 或 `"source": "ce"` 一律拒絕。 |
+| `releases/<owner>__<repo>.json` | 該 repo 的 releases，使用 GitHub API 格式（`tag_name`、`prerelease`、`body`、`assets[]` 的 `name`／`size`／`browser_download_url`／`digest`）。這個 repo 改用此檔案，其他 repo 仍照常連 GitHub。`draft: true` 也會列出。`browser_download_url` 可以寫相對路徑（例如 `assets/v0.4.0-alpha/x.zip`），或資料夾內的 `file:` 網址；資料夾以外的檔案一律拒絕。 |
+| `assets/…` | 安裝包、`.sig`、`SHA256SUMS` |
+| `update.json`、`update.json.sig`、`pubkey.txt`、`assets/<安裝包>` | CYW 自身更新（只有 `test-feed` 功能支援；由 `tools/test/upgrade/make-feed.mjs` 產生） |
+
+- **驗證流程完全相同**：
+  - SHA-256 會和 `digest`、`SHA256SUMS` 比對。
+  - 簽章以 `catalog.json` 中該產品的公鑰驗證。
+  - 任何一項失敗就不安裝，並回傳結束碼 4。
+- **官方／CE 分離不變**：CE 套件只來自已驗證的 CE 索引，test feed 不能提供 CE 套件。公開的 feed 與真正的 Pikara 金鑰都不會被讀取或使用。
+- 使用時，`cyw versions` 等指令會顯示「測試來源（PIKARA_CYW_TEST_FEED）」警告。
+
+### 範例：Studio RC（安裝穩定版，再更新到 alpha RC）
+
+```powershell
+cargo build --release --features test-feed --manifest-path crates/cyw-cli/Cargo.toml
+$env:PIKARA_CYW_DATA_DIR = "D:\t\studio-rc\cyw-data"
+$env:PIKARA_CYW_ENV_KEY  = "Software\PikaraCYWTest\StudioRC"
+$env:PIKARA_CYW_TEST_FEED = "D:\t\studio-rc\feed"
+cyw versions PikaraScienceStudio
+cyw download PikaraScienceStudio
+cyw install PikaraScienceStudio@v0.4.0-alpha --use
+cyw run PikaraScienceStudio -- --cli build-info
+```
+
+- 也可以不用 `--use`，改成用 `cyw update` 更新：
+  1. 先在 `settings.json` 設定 `"channels": {"PikaraScienceStudio": "alpha"}`；
+  2. 再執行 `cyw update PikaraScienceStudio`。
+- 自動測試 `test_feed_installs_and_updates_a_bundled_product_to_its_rc`（`crates/cyw-cli/tests/multiversion.rs`）涵蓋了這個流程：
+  - 安裝 v0.3.4，三項驗證都通過；
+  - 尚未發布（draft）的 v0.4.0-alpha 會被列出，可以安裝並設為預設；
+  - 被竄改的 v0.4.1-alpha 會被拒絕（結束碼 4）；
+  - alpha 版使用獨立的 `alpha` 資料設定檔；
+  - v0.3.4 仍保留。

@@ -546,3 +546,78 @@ fn prepare_gui_fixture() {
     println!("CYW_FIXTURE_DATA={}", e.app_data.display());
     std::mem::forget(e);
 }
+
+/// `PIKARA_CYW_TEST_FEED`: a local feed replaces the bundled PikaraScienceStudio entry (throwaway key) and the
+/// GitHub API for its repo — the Studio RC scenario: install a stable version, update to an alpha RC that is
+/// still a draft, refuse a tampered one. Full verification (digest, SHA256SUMS, signature) runs on the feed.
+#[test]
+fn test_feed_installs_and_updates_a_bundled_product_to_its_rc() {
+    let root = std::env::temp_dir().join(format!("cyw-mv-feed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // reuse the signed fixture builder, then lay it out as a feed
+    let (_, rel) = make_releases(&root.join("src"), &[("v0.3.4", false, "Stable.", false), ("v0.4.0-alpha", true, "RC.", false), ("v0.4.1-alpha", true, "Tampered RC.", true)]);
+    let feed = root.join("feed");
+    let mut list: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(rel.join("pikara-test__CywTestApp.json")).unwrap()).unwrap();
+    for r in &mut list {
+        let tag = r["tag_name"].as_str().unwrap().to_string();
+        r["draft"] = serde_json::json!(tag == "v0.4.0-alpha"); // the RC is still a draft on GitHub
+        for a in r["assets"].as_array_mut().unwrap() {
+            let name = a["name"].as_str().unwrap().to_string();
+            let dst = feed.join("assets").join(&tag);
+            std::fs::create_dir_all(&dst).unwrap();
+            std::fs::copy(rel.join(&tag).join(&name), dst.join(&name)).unwrap();
+            a["browser_download_url"] = serde_json::json!(format!("assets/{tag}/{name}")); // relative to the feed
+        }
+    }
+    std::fs::create_dir_all(feed.join("releases")).unwrap();
+    std::fs::write(feed.join("releases").join("eddiesu9420minecraft-wq__PikaraScienceStudio.json"), serde_json::to_vec(&list).unwrap()).unwrap();
+    let mut cat: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(root.join("src").join("catalog.json")).unwrap()).unwrap();
+    let mut studio = cat.remove(0);
+    studio["id"] = "PikaraScienceStudio".into(); // replaces the bundled entry (same id)
+    studio["name"] = "Pikara Science Studio".into();
+    studio["repo"] = "eddiesu9420minecraft-wq/PikaraScienceStudio".into();
+    studio["legacyIds"] = serde_json::json!(["pikara-science-studio"]);
+    std::fs::write(feed.join("catalog.json"), serde_json::to_vec(&serde_json::json!([studio])).unwrap()).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(CYW).args(args)
+            .env("PIKARA_CYW_DATA_DIR", root.join("data"))
+            .env("PIKARA_CYW_ENV_KEY", format!(r"Software\PikaraCYWTest\Feed-{}", std::process::id()))
+            .env("PIKARA_CYW_TEST_FEED", &feed)
+            .env("CYW_FIXTURE_DATA", root.join("studio-data"))
+            .env_remove("PIKARA_CYW_TEST_CATALOG").env_remove("PIKARA_CYW_TEST_RELEASES")
+            .env("NO_COLOR", "1").env("CYW_LANG", "en").current_dir(&root).output().unwrap()
+    };
+    let ok = |args: &[&str]| {
+        let mut a = vec!["--json"];
+        a.extend_from_slice(args);
+        let o = run(&a);
+        assert!(o.status.success(), "cyw {args:?}: {}\n{}", s(&o.stdout), s(&o.stderr));
+        json(&o)
+    };
+    let v = ok(&["versions", "PikaraScienceStudio"]);
+    let tags: Vec<&str> = v["versions"].as_array().unwrap().iter().map(|x| x["tag"].as_str().unwrap()).collect();
+    assert_eq!(tags, vec!["v0.4.1-alpha", "v0.4.0-alpha", "v0.3.4"], "only the feed's releases, draft RC included");
+    let a = ok(&["download", "PikaraScienceStudio"]);
+    assert_eq!(a["version"], "v0.3.4");
+    for k in ["githubDigest", "checksumFile", "signature"] {
+        assert_eq!(a["verification"][k]["status"], "passed", "{k}: {a}");
+    }
+    // update to the RC: alpha channel, then the normal update path
+    std::fs::write(root.join("data").join("settings.json"), r#"{"channels":{"PikaraScienceStudio":"alpha"}}"#).unwrap();
+    let o = run(&["--json", "update", "PikaraScienceStudio"]);
+    assert_eq!(o.status.code(), Some(4), "the newest alpha (v0.4.1-alpha) is tampered and refused: {}", s(&o.stdout));
+    let u = ok(&["install", "PikaraScienceStudio@v0.4.0-alpha", "--use"]);
+    assert_eq!((u["version"].as_str(), u["default"].as_str()), (Some("v0.4.0-alpha"), Some("v0.4.0-alpha")), "{u}");
+    assert_eq!(u["verification"]["signature"]["status"], "passed");
+    let (c, l) = {
+        let o = run(&["run", "PikaraScienceStudio", "--", "x"]);
+        (o.status.code(), s(&o.stdout))
+    };
+    assert_eq!(c, Some(0), "{l}");
+    assert!(l.contains("version=0.4.0-alpha") && l.contains("profile=alpha"), "{l}");
+    let li = ok(&["list", "installed"]);
+    assert_eq!(li["installed"][0]["versions"], serde_json::json!(["v0.3.4", "v0.4.0-alpha"]), "the stable version is kept");
+    let _ = std::fs::remove_dir_all(&root);
+}

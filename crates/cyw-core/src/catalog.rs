@@ -99,10 +99,9 @@ pub fn load() -> Vec<Product> {
     // Debug builds only (compiled out of release builds): integration tests add throwaway products whose
     // releases come from a local folder (`PIKARA_CYW_TEST_RELEASES`), so multi-version install / switch /
     // rollback / launch can be tested end to end on every OS without publishing anything.
-    #[cfg(debug_assertions)]
-    if let Some(p) = std::env::var_os("PIKARA_CYW_TEST_CATALOG").filter(|p| !p.is_empty()) {
-        let extra: Vec<Product> = serde_json::from_slice(&std::fs::read(&p).expect("PIKARA_CYW_TEST_CATALOG unreadable")).expect("PIKARA_CYW_TEST_CATALOG invalid");
-        c.extend(extra);
+#[cfg(any(debug_assertions, feature = "test-feed"))]
+    {
+        c = crate::testfeed::merge(c, crate::testfeed::catalog());
     }
     official_only(c).expect("bundled catalog must contain official products only")
 }
