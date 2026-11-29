@@ -414,7 +414,8 @@ pub fn spawn_apply(core: &SharedCore, relaunch: bool) -> anyhow::Result<()> {
         relaunch,
         log: work.join("helper.log"),
     };
-    let plan_path = work.join("apply-plan.json");
+    // one plan file per helper: a second spawn must not rewrite the plan another helper is reading
+    let plan_path = work.join(format!("apply-plan-{}-{}.json", std::process::id(), now_secs()));
     save_json(&plan_path, &plan)?;
     hidden_command(&helper).arg("--pikara-apply-update").arg(&plan_path).spawn()?;
     Ok(())
@@ -457,6 +458,16 @@ pub fn run_helper(plan_path: &Path) -> i32 {
         None => return 2,
     };
     log(&plan, &format!("helper start: {} -> {}", plan.package.display(), plan.target.display()));
+    // One apply at a time per installation: two CYW processes that both staged an update must never run two
+    // installers into the same folder (found by the upgrade test: concurrent installs corrupted the binary).
+    let lock_path = plan.log.with_file_name(".apply.lock");
+    let _apply_lock = match crate::lock::FileLock::try_acquire(&lock_path) {
+        Ok(Some(l)) => l,
+        _ => {
+            log(&plan, "another update helper is applying an update; aborting (nothing changed)");
+            return 4;
+        }
+    };
     if !crate::procs::wait_pid_exit(plan.parent_pid, std::time::Duration::from_secs(90)) {
         log(&plan, "CYW did not exit; aborting (nothing changed)");
         return 3;
@@ -614,5 +625,35 @@ mod separation_tests {
         // two different stores: product jobs never list CYW's own update
         assert!(core.jobs.list().iter().all(|j| j.purpose != "self-update"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_helper_never_applies_while_another_one_holds_the_lock() {
+        let dir = std::env::temp_dir().join(format!("cyw-helper-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = ApplyPlan {
+            parent_pid: std::process::id(),
+            kind: InstallKind::Nsis,
+            package: dir.join("pkg.exe"),
+            target: dir.join("app"),
+            exe_name: "app.exe".into(),
+            expected_version: "9.9.9".into(),
+            relaunch: false,
+            log: dir.join("helper.log"),
+        };
+        let plan_path = dir.join("plan.json");
+        save_json(&plan_path, &plan).unwrap();
+        let held = crate::lock::FileLock::try_acquire(&dir.join(".apply.lock")).unwrap().unwrap();
+        assert_eq!(run_helper(&plan_path), 4, "second helper aborts without touching the installation");
+        assert!(std::fs::read_to_string(dir.join("helper.log")).unwrap().contains("another update helper"));
+        assert!(!dir.join("app").exists());
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

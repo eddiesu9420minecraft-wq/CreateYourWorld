@@ -9,9 +9,10 @@
     A  restore: the feed offers "0.2.0-alpha" whose package is really the 0.1.3 installer → the helper must see the
        wrong version after installing and restore the backup (CYW stays 0.1.3-alpha and starts).
     B  upgrade: the feed offers the RC → installed 0.1.3-alpha detects it, downloads, verifies (SHA-256 + signature),
-       stages it and applies it on exit (auto mode); 0.2.0-alpha GUI + cyw run with the migrated data.
-    C  rollback: reinstall 0.1.3-alpha over 0.2.0-alpha; the old version still starts and reads the data.
-  Evidence: $Evidence (report.json, helper logs, statuses).
+       stages it and applies it on exit (auto mode); 0.2.0-alpha starts and `cyw` reads the migrated data.
+    C  rollback: reinstall 0.1.3-alpha over 0.2.0-alpha; the old version starts and rewrites the 0.2.0-format data.
+  Evidence comes from the apps' own files (downloads.json job + verification report, update-state.json, helper.log,
+  installed.json) because the runner's WebView2 does not expose a debugging port.
 #>
 param([Parameter(Mandatory)] [string] $Old, [Parameter(Mandatory)] [string] $New, [string] $Evidence = "$env:RUNNER_TEMP\upgrade-evidence")
 # Continue: native tools write progress to stderr; every outcome is asserted with Check instead
@@ -29,9 +30,9 @@ function Check($name, $pass, $detail) {
 }
 function Short($s) { $t = ("$s" -replace "\s+", " ").Trim(); if ($t.Length -gt 300) { $t.Substring(0, 300) } else { $t } }
 function Ver($exe) { (& $exe --pikara-version | Out-String).Trim() }
-function Save { $report | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $Evidence "report.json") }
+function Json($f) { if (Test-Path $f) { Get-Content $f -Raw | ConvertFrom-Json } else { $null } }
+function StopAll { Get-Process create-your-world -ErrorAction SilentlyContinue | ForEach-Object { $null = $_.CloseMainWindow(); if (-not $_.WaitForExit(15000)) { Stop-Process -Id $_.Id -Force } } }
 $mf = Join-Path $repo "tools\test\upgrade\make-feed.mjs"
-$cdp = Join-Path $repo "tools\test\upgrade\cdp-self.mjs"
 $rcName = "CreateYourWorld_0.2.0-alpha_windows-x64-setup.exe"
 
 # ---- feeds (throwaway key) ---------------------------------------------------------------------------
@@ -42,7 +43,7 @@ Copy-Item $New "$root\rc\$rcName"
 node $mf feed "$root\key\test.key" "$root\bad\$rcName" v0.2.0-alpha windows-x86_64 "$root\feedA"
 node $mf feed "$root\key\test.key" "$root\rc\$rcName" v0.2.0-alpha windows-x86_64 "$root\feedB" (Join-Path $repo "docs\release-notes\v0.2.0-alpha.md")
 $report.rcSha256 = (Get-FileHash $New -Algorithm SHA256).Hash.ToLower()
-$report.oldSha256 = (Get-FileHash $Old -Algorithm SHA256).Hash.ToLower()
+$report.oldTestBuildSha256 = (Get-FileHash $Old -Algorithm SHA256).Hash.ToLower()
 
 # ---- install 0.1.3-alpha (test build) ----------------------------------------------------------------
 Start-Process $Old -ArgumentList "/S", "/D=$app" -Wait
@@ -54,37 +55,49 @@ Check "installer layout (uninstall.exe)" (Test-Path (Join-Path $app "uninstall.e
 $studio = Join-Path $data "apps\PikaraScienceStudio\v0.3.3"
 New-Item -ItemType Directory -Force $studio | Out-Null
 Copy-Item $exe (Join-Path $studio "PikaraScienceStudio.exe")
-$legacy = @{ apps = @{ PikaraScienceStudio = @{ productId = "PikaraScienceStudio"; current = "v0.3.3"; onPath = $false; versions = @(@{
-  tag = "v0.3.3"; dir = $studio; launch = (Join-Path $studio "PikaraScienceStudio.exe"); kind = "portable"; assetName = "PikaraScienceStudio.exe"; size = 1; installedAt = 1
-  verification = @{ sha256 = "00"; githubDigest = @{ status = "passed"; detail = "" }; checksumFile = @{ status = "passed"; detail = "" }; signature = @{ status = "not-configured"; detail = "" } } }) } } }
-$legacy | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $data "installed.json")
+function Rec($tag, $dir) { @{ tag = $tag; dir = $dir; launch = (Join-Path $dir "PikaraScienceStudio.exe"); kind = "portable"; assetName = "PikaraScienceStudio.exe"; size = 1; installedAt = 1
+  verification = @{ sha256 = "00"; githubDigest = @{ status = "passed"; detail = "" }; checksumFile = @{ status = "passed"; detail = "" }; signature = @{ status = "not-configured"; detail = "" } } } }
+@{ apps = @{ PikaraScienceStudio = @{ productId = "PikaraScienceStudio"; current = "v0.3.3"; onPath = $false; versions = @((Rec "v0.3.3" $studio)) } } } |
+  ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $data "installed.json")
 '{"selfUpdateMode":"auto","appsUpdateMode":"manual","keepPreviousVersions":2}' | Set-Content -Encoding utf8 (Join-Path $data "settings.json")
 
 $env:PIKARA_CYW_DATA_DIR = $data
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root "wv2"
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"
 $helperLog = Join-Path $data "self-update\helper.log"
 
 function Cycle($label, $feed, $expectVersion, $expectLog) {
   $env:PIKARA_CYW_TEST_FEED = $feed
   $before = if (Test-Path $helperLog) { (Get-Content $helperLog).Count } else { 0 }
+  $t0 = Get-Date
+  $since = ([DateTimeOffset]$t0).ToUnixTimeSeconds() - 5
   $p = Start-Process $exe -PassThru
-  $ready = node $cdp wait ready 420 2>&1 | Out-String
-  $ready | Set-Content -Encoding utf8 (Join-Path $Evidence "${label}-status.json")
-  Check "${label}: 0.1.3 found, downloaded and verified 0.2.0-alpha (auto mode)" ($LASTEXITCODE -eq 0) (Short $ready)
+  # auto mode: 0.1.3 checks the feed a few seconds after start, downloads, verifies, stages (job in downloads.json)
+  do {
+    Start-Sleep 3
+    $job = (Json (Join-Path $data "downloads.json")).jobs | Where-Object { $_.purpose -eq "self-update" -and $_.tag -eq "0.2.0-alpha" -and $_.createdAt -ge $since } | Select-Object -Last 1
+  } until (($job -and $job.state -in @("completed", "failed")) -or ((Get-Date) - $t0).TotalSeconds -gt 420)
+  $job | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $Evidence "${label}-job.json")
+  Copy-Item (Join-Path $data "update-state.json") (Join-Path $Evidence "${label}-update-state.json") -ErrorAction SilentlyContinue
+  $v = $job.verification
+  Check "${label}: 0.1.3 detected 0.2.0-alpha, downloaded and verified it (auto mode)" ($job.state -eq "completed" -and $v.githubDigest.status -eq "passed" -and $v.signature.status -eq "passed") "state=$($job.state) sha256=$($v.sha256) digest=$($v.githubDigest.status) signature=$($v.signature.status) error=$($job.error)"
+  Start-Sleep 2
   # auto mode applies a staged update when the user quits: close the window like a user would
   $p.Refresh(); $closed = $p.CloseMainWindow()
   if (-not $p.WaitForExit(60000)) { Check "${label}: CYW exited after closing its window" $false "still running"; Stop-Process -Id $p.Id -Force }
   else { Check "${label}: CYW exited after closing its window" $true "CloseMainWindow=$closed" }
-  $t0 = Get-Date
+  $t1 = Get-Date
   do {
     Start-Sleep 3
     $lines = if (Test-Path $helperLog) { Get-Content $helperLog | Select-Object -Skip $before } else { @() }
     $done = $lines | Where-Object { $_ -match "update applied|previous version restored|ROLLBACK FAILED|aborting" }
-  } until ($done -or ((Get-Date) - $t0).TotalSeconds -gt 600)
+  } until ($done -or ((Get-Date) - $t1).TotalSeconds -gt 600)
+  Start-Sleep 25   # a failed apply relaunches the restored app: let it come up, then stop it before the next cycle
+  $lines = if (Test-Path $helperLog) { Get-Content $helperLog | Select-Object -Skip $before } else { @() }
   $lines | Set-Content -Encoding utf8 (Join-Path $Evidence "${label}-helper.log")
-  Check "${label}: helper result" (($done | Out-String) -match $expectLog) (($done | Out-String).Trim())
-  Start-Sleep 5
+  $starts = @($lines | Where-Object { $_ -match "helper start" }).Count
+  Check "${label}: exactly one helper applied" ($starts -eq 1) "helper starts: $starts"
+  Check "${label}: helper result" (($done | Out-String) -match $expectLog) (Short ($done | Out-String))
+  StopAll
   Check "${label}: installed version is $expectVersion" ((Ver $exe) -eq $expectVersion) (Ver $exe)
 }
 
@@ -99,40 +112,43 @@ $cyw = Join-Path $app "cyw.exe"
 Check "cyw CLI shipped and reports 0.2.0-alpha" ((Test-Path $cyw) -and ((Ver $cyw) -eq "0.2.0-alpha")) $cyw
 $li = & $cyw --json list installed | Out-String
 $li | Set-Content -Encoding utf8 (Join-Path $Evidence "B-list-installed.json")
-$lj = $li | ConvertFrom-Json
-$row = $lj.installed | Where-Object { $_.package -eq "PikaraScienceStudio" }
+$row = ($li | ConvertFrom-Json).installed | Where-Object { $_.package -eq "PikaraScienceStudio" }
 Check "0.2.0 reads 0.1.3 data: product + default kept" ($row -and $row.default -eq "v0.3.3") (Short $li)
-$db = Get-Content (Join-Path $data "installed.json") -Raw | ConvertFrom-Json
+$db = Json (Join-Path $data "installed.json")
 Check "installed.json migrated in place (schema 2, folder unchanged)" ($db.schema -eq 2 -and $db.apps.PikaraScienceStudio.versions[0].dir -eq $studio) "schema=$($db.schema)"
-$st = Get-Content (Join-Path $data "settings.json") -Raw | ConvertFrom-Json
+$st = Json (Join-Path $data "settings.json")
 Check "settings kept" ($st.selfUpdateMode -eq "auto" -and $st.keepPreviousVersions -eq 2) "selfUpdateMode=$($st.selfUpdateMode)"
 $sv = & $cyw --json versions CreateYourWorld | Out-String
 Check "product commands refuse CYW itself" ($sv -match "cyw self") (Short $sv)
-# the new GUI starts on the migrated data; its product job list never holds a self-update job
+# the new GUI starts on the migrated data (no network self-check: manual mode)
 '{"selfUpdateMode":"manual","appsUpdateMode":"manual","keepPreviousVersions":2}' | Set-Content -Encoding utf8 (Join-Path $data "settings.json")
 $p = Start-Process $exe -PassThru
-$info = node $cdp invoke app_info 2>&1 | Out-String
-$jobs = node $cdp invoke list_jobs 2>&1 | Out-String
-($info + $jobs) | Set-Content -Encoding utf8 (Join-Path $Evidence "B-gui.json")
-Check "0.2.0-alpha GUI starts" ($info -match '"version": "0.2.0-alpha"') (Short $info)
-Check "product download list has no CYW self-update job" (-not ($jobs -match "self-update")) (Short $jobs)
-$null = $p.CloseMainWindow(); if (-not $p.WaitForExit(30000)) { Stop-Process -Id $p.Id -Force }
-Start-Sleep 3
+Start-Sleep 20
+$p.Refresh()
+Check "0.2.0-alpha GUI starts and keeps running" (-not $p.HasExited) "pid $($p.Id)"
+StopAll
+$dl2 = Json (Join-Path $data "downloads.json")
+Check "0.2.0 does not keep 0.1.x self-update jobs in the product queue" (-not ($dl2.jobs | Where-Object { $_.purpose -eq "self-update" })) "jobs: $(@($dl2.jobs).Count)"
 
 # ---- C: roll back by reinstalling 0.1.3-alpha over 0.2.0-alpha ------------------------------------------
 Start-Process $Old -ArgumentList "/S", "/D=$app" -Wait
 Check "C-rollback: reinstalled 0.1.3-alpha" ((Ver $exe) -eq "0.1.3-alpha") (Ver $exe)
+# a record whose program is missing: 0.1.3 drops it and rewrites installed.json at startup — only possible if it parsed
+# the 0.2.0-format file (a parse failure would load an empty list and write that instead)
+$db = Json (Join-Path $data "installed.json")
+$db.apps.PikaraScienceStudio.versions = @($db.apps.PikaraScienceStudio.versions) + @((Rec "v0.0.1" (Join-Path $data "apps\PikaraScienceStudio\missing")))
+$db | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 (Join-Path $data "installed.json")
 $p = Start-Process $exe -PassThru
-$s = node $cdp invoke get_settings 2>&1 | Out-String
-$pr = node $cdp invoke get_products '{"force":false}' 2>&1 | Out-String
-($s + $pr) | Set-Content -Encoding utf8 (Join-Path $Evidence "C-old-gui.json")
-$prj = ($pr | ConvertFrom-Json).ok
-$studioView = $prj | Where-Object { $_.id -eq "PikaraScienceStudio" }
-Check "C-rollback: 0.1.3 starts and reads the 0.2.0-migrated data" ($studioView.installed.current -eq "v0.3.3") "installed.current=$($studioView.installed.current)"
-$null = $p.CloseMainWindow(); if (-not $p.WaitForExit(30000)) { Stop-Process -Id $p.Id -Force }
+$t0 = Get-Date
+do { Start-Sleep 2; $after = Json (Join-Path $data "installed.json") } until (-not ($after.apps.PikaraScienceStudio.versions | Where-Object { $_.tag -eq "v0.0.1" }) -or ((Get-Date) - $t0).TotalSeconds -gt 90)
+$p.Refresh()
+Copy-Item (Join-Path $data "installed.json") (Join-Path $Evidence "C-installed-after-0.1.3.json")
+$kept = $after.apps.PikaraScienceStudio
+Check "C-rollback: 0.1.3 starts and reads the 0.2.0-format data" ((-not $p.HasExited) -and $kept.current -eq "v0.3.3" -and @($kept.versions).Count -eq 1) "running=$(-not $p.HasExited) current=$($kept.current) versions=$(@($kept.versions).Count)"
+StopAll
 
 $report.finished = (Get-Date).ToUniversalTime().ToString("o")
-Save
+$report | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $Evidence "report.json")
 $failed = @($report.checks | Where-Object { -not $_.pass }).Count
 Write-Host "$($report.checks.Count - $failed)/$($report.checks.Count) upgrade checks passed"
 if ($failed) { exit 1 }
