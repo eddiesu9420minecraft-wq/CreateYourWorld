@@ -156,7 +156,9 @@ pub async fn check(core: &SharedCore, app: &App, mode: UpdateMode) {
                 s.notes = Some(manifest.notes.clone());
                 s.checked_at = Some(now_secs());
             });
-            if mode == UpdateMode::Auto {
+            // a version whose install already failed (and was restored) is not retried automatically on every exit;
+            // the user can still install it from the self-update card / `cyw self update`
+            if mode == UpdateMode::Auto && !failed_before(&core.paths.data.join("self-update"), &manifest.version) {
                 let _ = download(core, app).await;
             }
         }
@@ -452,6 +454,17 @@ fn reported_version(exe: &Path) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// The helper restored the previous version after installing `version` failed.
+fn mark_failed(plan: &ApplyPlan) {
+    if let Some(dir) = plan.log.parent() {
+        let _ = std::fs::write(dir.join(format!("failed-{}", crate::util::sanitize_component(plan.expected_version.trim_start_matches('v')))), now_secs().to_string());
+    }
+}
+
+pub fn failed_before(self_update_dir: &Path, version: &str) -> bool {
+    self_update_dir.join(format!("failed-{}", crate::util::sanitize_component(version.trim_start_matches('v')))).exists()
+}
+
 pub fn run_helper(plan_path: &Path) -> i32 {
     let plan: ApplyPlan = match std::fs::read(plan_path).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
         Some(p) => p,
@@ -474,6 +487,9 @@ pub fn run_helper(plan_path: &Path) -> i32 {
     }
     let ok = apply(&plan);
     log(&plan, if ok { "update applied" } else { "update failed; previous version restored" });
+    if !ok {
+        mark_failed(&plan);
+    }
     if plan.relaunch || !ok {
         relaunch(&plan);
     }
@@ -654,6 +670,31 @@ mod helper_tests {
         assert!(std::fs::read_to_string(dir.join("helper.log")).unwrap().contains("another update helper"));
         assert!(!dir.join("app").exists());
         drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod failed_update_tests {
+    #[test]
+    fn a_restored_version_is_not_auto_retried() {
+        let dir = std::env::temp_dir().join(format!("cyw-failed-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = super::ApplyPlan {
+            parent_pid: 0,
+            kind: crate::install::InstallKind::Nsis,
+            package: dir.join("p"),
+            target: dir.join("t"),
+            exe_name: "x".into(),
+            expected_version: "0.3.0-alpha".into(),
+            relaunch: false,
+            log: dir.join("helper.log"),
+        };
+        assert!(!super::failed_before(&dir, "v0.3.0-alpha"));
+        super::mark_failed(&plan);
+        assert!(super::failed_before(&dir, "v0.3.0-alpha") && super::failed_before(&dir, "0.3.0-alpha"));
+        assert!(!super::failed_before(&dir, "0.3.1-alpha"), "a newer fixed release is offered again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
