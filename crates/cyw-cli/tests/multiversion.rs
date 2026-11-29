@@ -30,7 +30,7 @@ fn main() {
     let ver = std::fs::read_to_string(exe.with_file_name("version.txt")).unwrap_or_default();
     let g = |k: &str| std::env::var(k).unwrap_or_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    println!("CYWFIX version={} profile={} channel={} data={} models={} args={}", ver.trim(), g("PIKARA_CYW_DATA_PROFILE"), g("PIKARA_CYW_CHANNEL"), g("CYW_FIXTURE_DATA"), g("PIKARA_SHARED_MODELS_DIR"), args.join("|"));
+    println!("CYWFIX	version={}	profile={}	channel={}	data={}	models={}	args={}", ver.trim(), g("PIKARA_CYW_DATA_PROFILE"), g("PIKARA_CYW_CHANNEL"), g("CYW_FIXTURE_DATA"), g("PIKARA_SHARED_MODELS_DIR"), args.join("|"));
     let d = g("CYW_FIXTURE_DATA");
     if !d.is_empty() {
         std::fs::create_dir_all(&d).unwrap();
@@ -211,7 +211,7 @@ impl Env {
     fn launch(&self, args: &[&str]) -> (i32, String) {
         let o = self.run(args);
         let out = s(&o.stdout);
-        let line = out.lines().find(|l| l.starts_with("CYWFIX ")).unwrap_or_default().to_string();
+        let line = out.lines().find(|l| l.starts_with("CYWFIX\t")).unwrap_or_default().to_string();
         (o.status.code().unwrap_or(-1), if line.is_empty() { format!("{out}{}", s(&o.stderr)) } else { line })
     }
     fn installed(&self) -> serde_json::Value {
@@ -235,7 +235,7 @@ fn json(o: &Output) -> serde_json::Value {
 }
 
 fn field<'a>(line: &'a str, k: &str) -> &'a str {
-    line.split(' ').find_map(|w| w.strip_prefix(&format!("{k}="))).unwrap_or("")
+    line.split('\t').find_map(|w| w.strip_prefix(&format!("{k}="))).unwrap_or("")
 }
 
 const RELEASES: &[(&str, bool, &str, bool)] = &[
@@ -346,7 +346,12 @@ fn install_switch_rollback_launch_and_uninstall_versions() {
     assert!(row("v1.0.0")["notes"].as_str().unwrap().contains("First stable"), "changelog");
     // --- shared store: the identical model is stored once for all installed versions
     let sh = &v["shared"];
-    assert_eq!(sh["blobs"], 1, "{sh}");
+    // the model is one blob referenced by every installed version (the fixture program itself may also be large
+    // enough to be shared, e.g. on macOS / Linux, so count by hash rather than in total)
+    let model: Vec<u8> = (0..SHARE_MIN + 1000).map(|i| (i * 7 % 251) as u8).collect();
+    let refs: serde_json::Value = serde_json::from_slice(&std::fs::read(e.data.join("shared").join("refs.json")).unwrap()).unwrap();
+    let model_refs = refs["blobs"][sha256(&model)]["refs"].as_array().map(|a| a.len()).unwrap_or(0);
+    assert_eq!(model_refs, 5, "model shared by all 5 installed versions: {refs}");
     assert!(sh["saved"].as_u64().unwrap() >= 4 * SHARE_MIN as u64, "{sh}");
     #[cfg(unix)]
     {
