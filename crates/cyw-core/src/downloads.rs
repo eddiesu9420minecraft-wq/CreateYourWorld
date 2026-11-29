@@ -101,10 +101,10 @@ pub struct EnqueueOpts {
     pub keep: bool,
 }
 
-struct Slot {
-    info: JobInfo,
+pub(crate) struct Slot {
+    pub(crate) info: JobInfo,
     ctrl: Arc<AtomicU8>,
-    running: bool,
+    pub(crate) running: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -119,7 +119,7 @@ pub struct DownloadManager {
     store: PathBuf,
 }
 
-enum End {
+pub(crate) enum End {
     Paused,
     Canceled,
     Failed(String),
@@ -142,6 +142,10 @@ impl DownloadManager {
         let mut slots = self.slots.lock().unwrap();
         let mut resumable = 0;
         for mut info in p.jobs {
+            // CYW 0.1.x kept its own update in this queue; it now has its own store and is never restored here
+            if info.purpose == "self-update" {
+                continue;
+            }
             info.product_id = crate::ids::canonical_id(catalog, &info.product_id);
             if matches!(info.state, JobState::Queued | JobState::Downloading | JobState::Verifying | JobState::Installing) {
                 info.state = JobState::Paused;
@@ -173,7 +177,7 @@ impl DownloadManager {
         self.slots.lock().unwrap().iter().any(|s| s.info.product_id == product_id && s.info.state.is_active())
     }
 
-    fn with<R>(&self, id: u64, persist: bool, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
+    pub(crate) fn with<R>(&self, id: u64, persist: bool, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
         let mut slots = self.slots.lock().unwrap();
         let r = slots.iter_mut().find(|s| s.info.id == id).map(f);
         if persist {
@@ -182,8 +186,19 @@ impl DownloadManager {
         r
     }
 
-    fn info(&self, id: u64) -> Option<JobInfo> {
+    pub(crate) fn info(&self, id: u64) -> Option<JobInfo> {
         self.with(id, false, |s| s.info.clone())
+    }
+
+    /// Add a job (fresh id) that the caller runs itself; returns its id and control flag.
+    pub(crate) fn add(&self, mut info: JobInfo) -> (u64, Arc<AtomicU8>) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        info.id = id;
+        let ctrl = Arc::new(AtomicU8::new(RUN));
+        let mut slots = self.slots.lock().unwrap();
+        slots.push(Slot { info, ctrl: ctrl.clone(), running: true });
+        self.persist_locked(&slots);
+        (id, ctrl)
     }
 
     pub fn clear_finished(&self) {
@@ -193,8 +208,15 @@ impl DownloadManager {
     }
 }
 
+/// Product download jobs. CYW's own self-update uses `selfupdate::JOB_TOPIC` and its own job store.
+pub const JOB_TOPIC: &str = "downloads://job";
+
 fn emit(app: &App, info: &JobInfo) {
-    let _ = app.emit("downloads://job", info);
+    emit_to(app, JOB_TOPIC, info);
+}
+
+pub(crate) fn emit_to(app: &App, topic: &str, info: &JobInfo) {
+    let _ = app.emit(topic, info);
 }
 
 fn part_path(core: &SharedCore, info: &JobInfo) -> PathBuf {
@@ -351,52 +373,6 @@ pub fn cancel(core: &SharedCore, app: &App, id: u64) {
     }
 }
 
-/// Queue a CYW self-update whose URL, SHA-256 and signature come from the verified manifest.
-pub fn enqueue_self_update(core: &SharedCore, app: &App, version: &str, entry: &pikara_secure::manifest::PlatformEntry, kind: crate::install::InstallKind) -> anyhow::Result<u64> {
-    use crate::selfupdate::PRODUCT_ID;
-    crate::hub::ensure_not_busy(core, PRODUCT_ID)?;
-    pikara_secure::net::check_url(&entry.url, pikara_secure::net::GITHUB_HOSTS)?;
-    let name = entry.url.rsplit('/').next().unwrap_or("cyw-update").to_string();
-    let id = core.jobs.next_id.fetch_add(1, Ordering::SeqCst);
-    let info = JobInfo {
-        id,
-        product_id: PRODUCT_ID.into(),
-        product_name: "Create Your World.".into(),
-        tag: version.trim_start_matches('v').to_string(),
-        purpose: "self-update".into(),
-        total: entry.size,
-        asset: SelectedAsset { name, size: entry.size, url: entry.url.clone(), digest: Some(format!("sha256:{}", entry.sha256)), kind, launch: None },
-        sums_url: None,
-        sig_url: None,
-        state: JobState::Queued,
-        downloaded: 0,
-        speed: 0,
-        resumed_from: 0,
-        error: None,
-        verification: None,
-        created_at: now_secs(),
-        finished_at: None,
-        expected_sha256: Some(entry.sha256.clone()),
-        signature: Some(entry.signature.clone()),
-        source: crate::source::Source::Official,
-        signer_key: None,
-        make_default: Some(true),
-        keep: false,
-        published_at: None,
-        notes: None,
-        data_schema: None,
-        channel: None,
-    };
-    {
-        let mut slots = core.jobs.slots.lock().unwrap();
-        slots.push(Slot { info: info.clone(), ctrl: Arc::new(AtomicU8::new(RUN)), running: false });
-        core.jobs.persist_locked(&slots);
-    }
-    emit(app, &info);
-    pump(core, app);
-    Ok(id)
-}
-
 /// Start queued jobs while there is capacity.
 pub fn pump(core: &SharedCore, app: &App) {
     let max = core.settings.read().unwrap().max_concurrent_downloads.max(1) as usize;
@@ -479,9 +455,6 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
 
     // ---- verification --------------------------------------------------------------
     set_state(core, app, id, JobState::Verifying);
-    if info.purpose == "self-update" {
-        return finish_self_update(core, app, &info, file).await;
-    }
     // the job's own source decides the trust root (not the current mode)
     let product = match trusted_product(core, &info) {
         Ok(p) => p,
@@ -609,40 +582,6 @@ pub fn trusted_product(core: &crate::hub::Core, info: &JobInfo) -> anyhow::Resul
     Ok(p)
 }
 
-/// SHA-256 + minisign (compiled-in Pikara key) in one streaming pass; neither can be skipped.
-async fn finish_self_update(core: &SharedCore, app: &App, info: &JobInfo, file: PathBuf) -> Result<(), End> {
-    let (sha, sig) = match (&info.expected_sha256, &info.signature) {
-        (Some(a), Some(b)) => (a.clone(), b.clone()),
-        _ => {
-            let _ = std::fs::remove_file(&file);
-            return Err(End::Failed("缺少 SHA-256 或簽章，拒絕安裝".into()));
-        }
-    };
-    let f = file.clone();
-    let res = tokio::task::spawn_blocking(move || pikara_secure::artifact::verify_file(&f, &sha, &sig, pikara_secure::keys::PIKARA_RELEASE_PUBKEY))
-        .await
-        .map_err(|e| End::Failed(e.to_string()))?;
-    match res {
-        Ok(actual) => {
-            let report = VerifyReport {
-                sha256: actual,
-                github_digest: Check::new(CheckStatus::Passed, "與已簽章 update.json 中的 SHA-256 相符"),
-                checksum_file: Check::new(CheckStatus::NotAvailable, "自身更新以已簽章的 update.json 為準"),
-                signature: Check::new(CheckStatus::Passed, "Pikara 發布簽章有效（內建公鑰）"),
-            };
-            core.jobs.with(info.id, true, |s| s.info.verification = Some(report));
-            crate::selfupdate::staged(core, app, &info.tag, file, info.asset.kind).map_err(|e| End::Failed(e.to_string()))?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&file);
-            let msg = format!("安全驗證失敗，已刪除下載的檔案且不會安裝：{e}");
-            crate::selfupdate::failed(core, app, msg.clone(), true);
-            Err(End::Failed(msg))
-        }
-    }
-}
-
 async fn fetch_text(core: &SharedCore, url: &str) -> anyhow::Result<String> {
     #[cfg(debug_assertions)]
     if let Some(p) = crate::github::test_file_url(url) {
@@ -687,7 +626,12 @@ async fn verify_download(core: &SharedCore, info: &JobInfo, product: &crate::cat
 }
 
 async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<AtomicU8>) -> Result<PathBuf, End> {
-    let part = part_path(core, info);
+    fetch_to(core, app, &core.jobs, JOB_TOPIC, info, ctrl, part_path(core, info)).await
+}
+
+/// The byte transport only (resumable HTTPS download with progress into `jobs` / `topic`). Shared by product
+/// installs and CYW's self-update, which each keep their own job store, state, verification and UI.
+pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManager, topic: &str, info: &JobInfo, ctrl: &Arc<AtomicU8>, part: PathBuf) -> Result<PathBuf, End> {
     let total = info.total;
     let mut have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
     if total > 0 && have > total {
@@ -695,7 +639,7 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
         let _ = tokio::fs::remove_file(&part).await;
     }
     if total > 0 && have == total {
-        core.jobs.with(info.id, false, |s| s.info.downloaded = have);
+        jobs.with(info.id, false, |s| s.info.downloaded = have);
         return Ok(part);
     }
     #[cfg(debug_assertions)]
@@ -703,7 +647,7 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
         // integration tests: a local release folder stands in for GitHub (debug builds only)
         tokio::fs::copy(&src, &part).await?;
         let n = tokio::fs::metadata(&part).await?.len();
-        core.jobs.with(info.id, true, |s| s.info.downloaded = n);
+        jobs.with(info.id, true, |s| s.info.downloaded = n);
         if total > 0 && n != total {
             return Err(End::Failed(format!("下載不完整（{n}/{total} 位元組）")));
         }
@@ -734,7 +678,7 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
     let mut last_bytes = have;
     let mut speed: f64 = 0.0;
     let mut idle = 0u32;
-    core.jobs.with(info.id, false, |s| {
+    jobs.with(info.id, false, |s| {
         s.info.resumed_from = resumed_from;
         s.info.downloaded = have;
     });
@@ -777,12 +721,12 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
             speed = if speed == 0.0 { inst } else { speed * 0.7 + inst * 0.3 };
             last_emit = Instant::now();
             last_bytes = have;
-            if let Some(i) = core.jobs.with(info.id, false, |s| {
+            if let Some(i) = jobs.with(info.id, false, |s| {
                 s.info.downloaded = have;
                 s.info.speed = speed as u64;
                 s.info.clone()
             }) {
-                emit(app, &i);
+                emit_to(app, topic, &i);
             }
         }
     }
@@ -791,11 +735,11 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
     if total > 0 && have != total {
         return Err(End::Failed(format!("下載不完整（{have}/{total} 位元組），可按「重試」繼續")));
     }
-    if let Some(i) = core.jobs.with(info.id, true, |s| {
+    if let Some(i) = jobs.with(info.id, true, |s| {
         s.info.downloaded = have;
         s.info.clone()
     }) {
-        emit(app, &i);
+        emit_to(app, topic, &i);
     }
     Ok(part)
 }

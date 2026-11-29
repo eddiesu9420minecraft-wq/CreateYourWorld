@@ -32,7 +32,10 @@ pub struct Core {
     pub pending_updates: Mutex<std::collections::BTreeSet<String>>,
     pub settings: RwLock<Settings>,
     pub installed: Mutex<InstalledDb>,
+    /// Product download jobs (installs / updates of software). Never contains CYW's own update.
     pub jobs: DownloadManager,
+    /// CYW's own self-update job — a separate store (`<data>/self-update/jobs.json`), worker and event topic.
+    pub self_jobs: DownloadManager,
     pub hardware: tokio::sync::OnceCell<HardwareReport>,
     /// Last PATH-sync problem per product (shown on the product; cleared when a sync succeeds).
     pub cli_problems: Mutex<std::collections::BTreeMap<String, String>>,
@@ -73,6 +76,10 @@ impl Core {
             resolver,
             selfupdate: crate::selfupdate::SelfUpdater::new(),
             pending_updates: Mutex::new(std::collections::BTreeSet::new()),
+            self_jobs: DownloadManager::new(match &jobs_file {
+                Some(f) => f.with_extension("self.json"),
+                None => paths.data.join("self-update").join("jobs.json"),
+            }),
             jobs: DownloadManager::new(jobs_file.unwrap_or_else(|| paths.jobs_file())),
             catalog: crate::catalog::load(),
             platform: Platform::detect(),
@@ -96,6 +103,9 @@ impl Core {
             let idx = st.index.as_ref().ok_or_else(|| anyhow!("社群軟體索引尚未載入：{}", st.error.clone().unwrap_or_else(|| "請先重新整理 CE 軟體庫".into())))?;
             let s = idx.find(id).ok_or_else(|| anyhow!("CE 軟體庫中沒有 {id}"))?;
             return idx.product(s).ok_or_else(|| anyhow!("{id} 的作者金鑰未經驗證"));
+        }
+        if crate::selfupdate::is_self_id(id) {
+            bail!("Create Your World 本身不是軟體庫中的產品：更新 CYW 請用 `cyw self update`，版本請用 `cyw self versions`");
         }
         crate::ids::find(&self.catalog, id).cloned().ok_or_else(|| {
             let s = crate::ids::suggestions(&self.catalog, id);

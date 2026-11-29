@@ -153,6 +153,9 @@ export const api = {
   clearApiCache: () => invoke<void>("clear_api_cache"),
   hardware: () => invoke<HardwareReport>("detect_hardware"),
   selfUpdateStatus: () => invoke<SelfUpdateStatus>("self_update_status"),
+  /** CYW own update job: separate from product downloads (list_jobs). */
+  selfUpdateJob: () => invoke<JobInfo | null>("self_update_job"),
+  onSelfUpdateJob: (cb: (j: JobInfo) => void): Promise<UnlistenFn> => listen<JobInfo>("selfupdate://job", (e) => cb(e.payload)),
   checkSelfUpdate: () => invoke<SelfUpdateStatus>("check_self_update"),
   downloadSelfUpdate: () => invoke<number>("download_self_update"),
   applySelfUpdate: () => invoke<void>("apply_self_update"),

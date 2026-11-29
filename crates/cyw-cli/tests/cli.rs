@@ -234,3 +234,18 @@ fn feedback_validates_the_product_and_never_uploads_without_an_interactive_confi
     assert_eq!(v["product"], "VeyraEngine");
     assert!(v["link"].is_null());
 }
+
+#[test]
+fn cyw_itself_is_only_updated_through_cyw_self() {
+    let e = Env::new("selfsep");
+    for args in [&["--json", "versions", "CreateYourWorld"][..], &["--json", "install", "CreateYourWorld@v0.2.0-alpha"], &["--json", "download", "create-your-world"],
+        &["--json", "run", "cyw"], &["--json", "uninstall", "CreateYourWorld"], &["--json", "use", "CreateYourWorld@v0.1.3-alpha"]] {
+        let o = e.run(args);
+        assert!(!o.status.success(), "{args:?}");
+        assert!(json(&o)["error"].as_str().unwrap().contains("cyw self"), "{args:?}: {}", s(&o.stdout));
+    }
+    // product listings never include CYW, and the product job store never holds its update
+    let l = json(&e.run(&["--json", "list", "software"]));
+    assert!(l["software"].as_array().unwrap().iter().all(|r| !r["package"].as_str().unwrap().to_ascii_lowercase().contains("createyourworld")));
+    assert!(!e.dir.join("downloads.json").exists() || !std::fs::read_to_string(e.dir.join("downloads.json")).unwrap().contains("self-update"));
+}

@@ -564,7 +564,7 @@ async fn info_cmd(core: &SharedCore, out: &Out, name: &str) -> anyhow::Result<(i
 // ------------------------------------------------------------------------------------------ install
 
 /// Follow a download job until it ends, with a progress bar on a TTY and plain lines otherwise.
-async fn wait_job(core: &SharedCore, out: &Out, id: u64, label: &str) -> anyhow::Result<JobInfo> {
+async fn wait_job(jobs: &cyw_core::downloads::DownloadManager, out: &Out, id: u64, label: &str) -> anyhow::Result<JobInfo> {
     let bar = (out.tty && !out.quiet && !out.json).then(|| {
         let b = indicatif::ProgressBar::new(0);
         b.set_style(
@@ -578,7 +578,7 @@ async fn wait_job(core: &SharedCore, out: &Out, id: u64, label: &str) -> anyhow:
     let mut last_decile = -1i64;
     let mut last_state = None;
     loop {
-        let info = core.jobs.list().into_iter().find(|j| j.id == id).ok_or_else(|| anyhow!("job {id} vanished"))?;
+        let info = jobs.list().into_iter().find(|j| j.id == id).ok_or_else(|| anyhow!("job {id} vanished"))?;
         if last_state != Some(info.state) {
             match info.state {
                 JobState::Verifying => {
@@ -647,7 +647,7 @@ async fn install_cmd(core: &SharedCore, app: &App, out: &Out, name: &str, tag: O
         return Ok((code::OK, json!({"package": p.id, "current": t2, "switched": true})));
     }
     let id = r.job_id.ok_or_else(|| anyhow!("no job"))?;
-    let j = wait_job(core, out, id, &p.id).await?;
+    let j = wait_job(&core.jobs, out, id, &p.id).await?;
     if j.state != JobState::Completed {
         bail!("{}", j.error.clone().unwrap_or_else(|| format!("{:?}", j.state)));
     }
@@ -812,7 +812,7 @@ async fn install_version_cmd(core: &SharedCore, app: &App, out: &Out, target: &s
         return Ok((code::OK, json!({"package": p.id, "version": t2, "default": t2, "downloaded": false})));
     }
     let id = o.job_id.ok_or_else(|| anyhow!("no job"))?;
-    let j = wait_job(core, out, id, &p.id).await?;
+    let j = wait_job(&core.jobs, out, id, &p.id).await?;
     if j.state != JobState::Completed {
         bail!("{}", j.error.clone().unwrap_or_else(|| format!("{:?}", j.state)));
     }
@@ -940,7 +940,7 @@ async fn self_update(core: &SharedCore, app: &App, out: &Out, version: Option<St
         return Ok((code::BUSY, json!({"error": t(out.lang, "gui_running")}))).inspect(|_| out.error(t(out.lang, "gui_running")));
     }
     let id = cyw_core::selfupdate::download(core, app).await?;
-    let j = wait_job(core, out, id, "Create Your World").await?;
+    let j = wait_job(&core.self_jobs, out, id, "Create Your World").await?;
     if j.state != JobState::Completed || core.selfupdate.staged().is_none() {
         bail!("{}", j.error.clone().or(core.selfupdate.status().error).unwrap_or_else(|| "self-update failed".into()));
     }

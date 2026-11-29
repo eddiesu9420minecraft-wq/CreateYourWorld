@@ -463,6 +463,12 @@ fn self_update_status(core: State<'_, SharedCore>) -> selfupdate::SelfUpdateStat
     core.selfupdate.status()
 }
 
+/// Progress of CYW's own update (its own job store; never in the product download list).
+#[tauri::command]
+fn self_update_job(core: State<'_, SharedCore>) -> Option<downloads::JobInfo> {
+    selfupdate::job(&core)
+}
+
 #[tauri::command]
 async fn check_self_update(app: AppHandle, core: State<'_, SharedCore>) -> Res<selfupdate::SelfUpdateStatus> {
     // A manual check never auto-installs; it only reports.
@@ -934,6 +940,7 @@ pub fn run() {
             clear_api_cache,
             detect_hardware,
             self_update_status,
+            self_update_job,
             check_self_update,
             download_self_update,
             apply_self_update,

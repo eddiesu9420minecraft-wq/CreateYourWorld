@@ -1,23 +1,26 @@
 import { useEffect, useState } from "react";
-import { api, errText, formatDate, type SelfUpdateStatus } from "../api";
+import { api, errText, formatDate, type JobInfo, type SelfUpdateStatus } from "../api";
 import { PikaraLogo } from "@pikara/splash";
 import { useStore } from "../store";
 import { Badge, Button, JobProgress } from "./ui";
 
 /** Create Your World. updating itself (signed update.json → verified download → helper). */
 export function SelfUpdateCard() {
-  const { jobs, run } = useStore();
+  const { run } = useStore();
   const [s, setS] = useState<SelfUpdateStatus | null>(null);
+  // CYW's own update has its own job and events; it never appears among product downloads
+  const [job, setJob] = useState<JobInfo | null>(null);
   const [notes, setNotes] = useState(false);
 
   useEffect(() => {
     api.selfUpdateStatus().then(setS).catch(() => {});
     const un = api.onSelfUpdate(setS);
-    return () => { un.then((f) => f()); };
+    api.selfUpdateJob().then(setJob).catch(() => {});
+    const unJob = api.onSelfUpdateJob(setJob);
+    return () => { un.then((f) => f()); unJob.then((f) => f()); };
   }, []);
   if (!s) return null;
 
-  const job = s.jobId != null ? jobs.find((j) => j.id === s.jobId) : undefined;
   const check = () => run(async () => setS(await api.checkSelfUpdate()));
 
   let badge = null;
