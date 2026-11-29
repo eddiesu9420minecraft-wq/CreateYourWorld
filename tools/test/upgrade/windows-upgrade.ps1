@@ -31,7 +31,12 @@ function Check($name, $pass, $detail) {
 function Short($s) { $t = ("$s" -replace "\s+", " ").Trim(); if ($t.Length -gt 300) { $t.Substring(0, 300) } else { $t } }
 function Ver($exe) { (& $exe --pikara-version | Out-String).Trim() }
 function Json($f) { if (Test-Path $f) { Get-Content $f -Raw | ConvertFrom-Json } else { $null } }
-function StopAll { Get-Process create-your-world -ErrorAction SilentlyContinue | ForEach-Object { $null = $_.CloseMainWindow(); if (-not $_.WaitForExit(15000)) { Stop-Process -Id $_.Id -Force } } }
+# Between steps: force-stop every CYW process and update helper. Never close gracefully here — in auto mode a graceful
+# exit applies a staged update, and a restored-then-relaunched app re-stages the same (bad) offer from its feed.
+function StopAll {
+  Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq "create-your-world" -or $_.ProcessName -like "cyw-update-helper-*" } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+  Start-Sleep 3
+}
 $mf = Join-Path $repo "tools\test\upgrade\make-feed.mjs"
 $rcName = "CreateYourWorld_0.2.0-alpha_windows-x64-setup.exe"
 
@@ -66,6 +71,7 @@ $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root "wv2"
 $helperLog = Join-Path $data "self-update\helper.log"
 
 function Cycle($label, $feed, $expectVersion, $expectLog) {
+  StopAll
   $env:PIKARA_CYW_TEST_FEED = $feed
   $before = if (Test-Path $helperLog) { (Get-Content $helperLog).Count } else { 0 }
   $t0 = Get-Date
