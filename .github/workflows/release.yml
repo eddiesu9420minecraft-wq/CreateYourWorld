@@ -87,7 +87,11 @@ jobs:
             if [ -z "${!v}" ]; then unset "$v"; fi
           done
           # No TAURI_SIGNING_PRIVATE_KEY here, ever. Updater artifacts are created and signed offline.
-          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          # macOS runners sometimes fail to eject the DMG image (hdiutil: Resource busy): retry, never more than 3 times
+          for i in 1 2 3; do
+            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}' && break
+            [ "$i" = 3 ] && exit 1; echo "::warning::tauri build failed (attempt $i), retrying"; sleep 20
+          done
       - name: Collect with stable names
         shell: bash
         run: |

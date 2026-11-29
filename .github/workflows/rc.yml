@@ -36,7 +36,12 @@ jobs:
       - run: npm ci
       - name: Build the RC exactly like release.yml (unsigned, no updater keys, no test features)
         shell: bash
-        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        run: |
+          # macOS runners sometimes fail to eject the DMG image (hdiutil: Resource busy): retry, never more than 3 times
+          for i in 1 2 3; do
+            npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}' && break
+            [ "$i" = 3 ] && exit 1; echo "::warning::tauri build failed (attempt $i), retrying"; sleep 20
+          done
       - name: Collect, hash, and prove no test hook is in the release binaries
         shell: bash
         run: |
