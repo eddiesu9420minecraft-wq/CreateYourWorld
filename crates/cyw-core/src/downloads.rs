@@ -76,6 +76,29 @@ pub struct JobInfo {
     /// CE only: the reviewed author key the artifact must be signed with (from the verified index at enqueue).
     #[serde(default)]
     pub signer_key: Option<String>,
+    /// `None`: the new version becomes the default unless the user pinned another one (updates).
+    /// `Some(true)`: always. `Some(false)`: only if the product has no version yet (install alongside).
+    #[serde(default)]
+    pub make_default: Option<bool>,
+    /// Installed on purpose: exempt from automatic retention.
+    #[serde(default)]
+    pub keep: bool,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Data schema declared by the release notes, if any.
+    #[serde(default)]
+    pub data_schema: Option<u32>,
+    #[serde(default)]
+    pub channel: Option<crate::github::Channel>,
+}
+
+/// How a queued install treats the versions already installed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnqueueOpts {
+    pub make_default: Option<bool>,
+    pub keep: bool,
 }
 
 struct Slot {
@@ -199,13 +222,17 @@ fn find_aux(release: &GhRelease, asset_name: &str) -> (Option<String>, Option<St
 
 /// Queue an install (or update) of `product_id`. `tag = None` means the channel's latest.
 pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option<String>) -> anyhow::Result<u64> {
+    enqueue_with(core, app, product_id, tag, EnqueueOpts::default()).await
+}
+
+pub async fn enqueue_with(core: &SharedCore, app: &App, product_id: &str, tag: Option<String>, opts: EnqueueOpts) -> anyhow::Result<u64> {
     crate::hub::ensure_not_busy(core, product_id)?;
     let (product, release, asset) = resolve_release(core, product_id, tag.as_deref()).await?;
-    let installed = core.installed_app(product_id);
-    if installed.as_ref().is_some_and(|a| a.versions.iter().any(|v| v.tag == release.tag_name)) {
-        return Err(anyhow!("{} 已安裝；可在「已安裝」頁面切換", release.tag_name));
+    let installed = core.installed_app(&product.id);
+    if installed.as_ref().is_some_and(|a| a.version(&release.tag_name).is_some()) {
+        return Err(anyhow!("{} {} 已安裝；可用 cyw use {}@{} 或在版本管理中設為預設", product.id, release.tag_name, product.id, release.tag_name));
     }
-    pikara_secure::net::check_url(&asset.url, pikara_secure::net::GITHUB_HOSTS)?;
+    check_asset_url(&asset.url)?;
     let (mut sums_url, mut sig_url) = find_aux(&release, &asset.name);
     let mut signer_key = None;
     if product.source == crate::source::Source::Ce {
@@ -247,6 +274,12 @@ pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option
         signature: None,
         source: product.source,
         signer_key,
+        make_default: opts.make_default,
+        keep: opts.keep,
+        published_at: release.published_at.clone(),
+        data_schema: release.body.as_deref().and_then(crate::versions::declared_schema),
+        notes: release.body.as_deref().map(crate::versions::clip_notes),
+        channel: Some(crate::github::classify(&release)),
     };
     {
         let mut slots = core.jobs.slots.lock().unwrap();
@@ -256,6 +289,17 @@ pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option
     emit(app, &info);
     pump(core, app);
     Ok(id)
+}
+
+/// Only HTTPS GitHub URLs. Debug builds running an integration test with a local release folder
+/// (`PIKARA_CYW_TEST_RELEASES`) may also use `file:` URLs inside that folder; release builds never.
+fn check_asset_url(url: &str) -> anyhow::Result<()> {
+    #[cfg(debug_assertions)]
+    if crate::github::test_file_url(url).is_some() {
+        return Ok(());
+    }
+    pikara_secure::net::check_url(url, pikara_secure::net::GITHUB_HOSTS)?;
+    Ok(())
 }
 
 pub fn pause(core: &SharedCore, app: &App, id: u64) {
@@ -336,6 +380,12 @@ pub fn enqueue_self_update(core: &SharedCore, app: &App, version: &str, entry: &
         signature: Some(entry.signature.clone()),
         source: crate::source::Source::Official,
         signer_key: None,
+        make_default: Some(true),
+        keep: false,
+        published_at: None,
+        notes: None,
+        data_schema: None,
+        channel: None,
     };
     {
         let mut slots = core.jobs.slots.lock().unwrap();
@@ -462,40 +512,69 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
         .map_err(|e| End::Failed(e.to_string()))?
         .map_err(|e| End::Failed(format!("安裝失敗（原有版本未受影響）：{e:#}")))?;
 
+    // large files identical to another version's become links to one shared copy (see `shared`)
+    let (paths, owner, d2) = (core.paths.clone(), crate::shared::owner(&info.product_id, &info.tag), dir.clone());
+    let shared = tokio::task::spawn_blocking(move || crate::shared::link_version(&paths, &owner, &d2)).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+
     let keep = core.settings.read().unwrap().keep_previous_versions as usize;
-    core.modify_installed(|db| {
+    let channel = info.channel.unwrap_or_else(|| crate::github::classify_tag(&info.tag, false));
+    let compat = crate::versions::derive_compat(&info.tag, info.data_schema);
+    let installed = core.modify_installed(|db| {
         let entry = db.apps.entry(info.product_id.clone()).or_insert_with(|| InstalledApp {
             product_id: info.product_id.clone(),
             current: info.tag.clone(),
             versions: vec![],
             on_path: false,
             source: info.source,
+            default_pinned: false,
         });
+        // official and CE records never mix: a version signed under one trust root can't join the other's record
         if entry.source != info.source {
             anyhow::bail!("{} 已以另一個來源安裝，拒絕覆蓋", info.product_id);
         }
+        let first = entry.current_version().is_none() || entry.versions.is_empty();
         entry.versions.retain(|v| v.tag != info.tag);
         entry.versions.push(InstalledVersion {
             tag: info.tag.clone(),
-            dir,
-            launch,
+            dir: dir.clone(),
+            launch: launch.clone(),
             kind: info.asset.kind,
             asset_name: info.asset.name.clone(),
             size: info.total,
-            verification: report,
+            verification: report.clone(),
             installed_at: now_secs(),
+            channel: Some(channel),
+            published_at: info.published_at.clone(),
+            notes: info.notes.clone(),
+            keep: info.keep,
+            data_compat: Some(compat.clone()),
+            shared: shared.clone(),
         });
-        entry.current = info.tag.clone();
-        prune_versions(entry, keep);
+        let make = match info.make_default {
+            Some(true) => true,
+            Some(false) => first,
+            None => first || !entry.default_pinned,
+        };
+        if make {
+            entry.current = info.tag.clone();
+        }
+        if !info.keep {
+            prune_versions(&core.paths, entry, keep, channel, &info.tag);
+        }
         Ok(())
-    })
-    .map_err(|e| End::Failed(format!("{e:#}")))?;
+    });
+    if let Err(e) = installed {
+        // the record was not written: don't leave an orphaned folder (or shared-store references) behind
+        let _ = install::uninstall_dir(&dir, info.asset.kind);
+        let _ = crate::shared::release(&core.paths, &crate::shared::owner(&info.product_id, &info.tag));
+        return Err(End::Failed(format!("{e:#}")));
+    }
     let _ = std::fs::remove_file(&file);
     if info.source == crate::source::Source::Ce {
         crate::ce::report_download(core, &info.product_id, &info.tag).await;
     }
 
-    if core.settings.read().unwrap().launch_after_install {
+    if core.settings.read().unwrap().launch_after_install && info.make_default != Some(false) {
         let _ = crate::hub::launch_current(core, &info.product_id);
     }
     Ok(())
@@ -565,6 +644,10 @@ async fn finish_self_update(core: &SharedCore, app: &App, info: &JobInfo, file: 
 }
 
 async fn fetch_text(core: &SharedCore, url: &str) -> anyhow::Result<String> {
+    #[cfg(debug_assertions)]
+    if let Some(p) = crate::github::test_file_url(url) {
+        return Ok(std::fs::read_to_string(p)?);
+    }
     let resp = core.http.get(url).timeout(Duration::from_secs(30)).send().await?;
     if !resp.status().is_success() {
         return Err(anyhow!("HTTP {}", resp.status().as_u16()));
@@ -613,6 +696,17 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
     }
     if total > 0 && have == total {
         core.jobs.with(info.id, false, |s| s.info.downloaded = have);
+        return Ok(part);
+    }
+    #[cfg(debug_assertions)]
+    if let Some(src) = crate::github::test_file_url(&info.asset.url) {
+        // integration tests: a local release folder stands in for GitHub (debug builds only)
+        tokio::fs::copy(&src, &part).await?;
+        let n = tokio::fs::metadata(&part).await?.len();
+        core.jobs.with(info.id, true, |s| s.info.downloaded = n);
+        if total > 0 && n != total {
+            return Err(End::Failed(format!("下載不完整（{n}/{total} 位元組）")));
+        }
         return Ok(part);
     }
 

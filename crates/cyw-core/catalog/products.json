@@ -74,6 +74,9 @@
       "platforms": [
         "linux"
       ]
+    },
+    "data": {
+      "env": "PIKARA_STUDIO_DATA"
     }
   },
   {

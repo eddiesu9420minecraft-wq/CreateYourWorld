@@ -30,6 +30,9 @@ pub(crate) mod testkeys;
 pub(crate) mod testhttp;
 pub mod util;
 pub mod verify;
+pub mod versions;
+pub mod dataguard;
+pub mod shared;
 
 /// Create Your World version (the GUI and the CLI ship together and share it).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

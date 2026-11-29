@@ -3,7 +3,7 @@
 use crate::catalog::Product;
 use crate::downloads::DownloadManager;
 use crate::github::{classify, compare_tags, Channel, GhRelease, GithubClient};
-use crate::install::{self, InstalledApp, InstalledDb};
+use crate::install::{self, InstalledApp, InstalledDb, InstalledVersion};
 use crate::paths::Paths;
 use crate::platform::{select_asset, Platform, SelectedAsset};
 use crate::runtime::HardwareReport;
@@ -144,7 +144,7 @@ impl Core {
         *self.settings_mtime.lock().unwrap() = mtime(&self.paths.settings_file());
         crate::ce::load_cached(self);
         let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
-        if crate::ids::migrate_installed(&mut db, &self.catalog) {
+        if crate::ids::migrate_db(&mut db, &self.catalog) {
             save_json(&self.paths.installed_file(), &db)?;
         }
         let problems = crate::cli_path::sync(&self.paths, &self.catalog, &db);
@@ -162,7 +162,7 @@ impl Core {
             return;
         }
         let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
-        crate::ids::migrate_installed(&mut db, &self.catalog);
+        crate::ids::migrate_db(&mut db, &self.catalog);
         *self.installed.lock().unwrap() = db;
         *last = m;
     }
@@ -172,7 +172,7 @@ impl Core {
     pub fn modify_installed<R>(&self, f: impl FnOnce(&mut InstalledDb) -> anyhow::Result<R>) -> anyhow::Result<R> {
         let _g = crate::lock::state(&self.paths)?;
         let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
-        crate::ids::migrate_installed(&mut db, &self.catalog);
+        crate::ids::migrate_db(&mut db, &self.catalog);
         let r = f(&mut db)?;
         self.save_installed(&db)?;
         *self.installed.lock().unwrap() = db;
@@ -274,6 +274,12 @@ pub struct ProductView {
     pub origin: crate::source::Source,
     /// CE only: publisher information from the signed index.
     pub ce: Option<CeMeta>,
+    /// Default launch version (`installed.current`), if installed.
+    pub default_version: Option<String>,
+    /// Number of installed versions.
+    pub installed_count: usize,
+    /// The product can give prerelease versions their own data directory.
+    pub data_separable: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,7 +350,14 @@ pub async fn product_view(core: &SharedCore, p: &Product, force: bool) -> Produc
         path_problem: if p.cli.is_some() { cli_problem } else { None },
         origin: p.source,
         ce: None,
+        default_version: None,
+        installed_count: 0,
+        data_separable: p.data.is_some(),
     };
+    if let Some(a) = &view.installed {
+        view.default_version = Some(a.current.clone());
+        view.installed_count = a.versions.len();
+    }
     if p.source == crate::source::Source::Ce {
         // community software: versions come only from the verified CE index, never from a GitHub listing
         let st = core.ce.read().unwrap();
@@ -400,9 +413,7 @@ fn fill_releases(core: &Core, p: &Product, view: &mut ProductView, list: Vec<GhR
     view.latest = releases.iter().find(|r| r.asset.is_some()).cloned();
     view.status = if view.latest.is_some() { "available" } else { "no-platform-build" };
     if let (Some(inst), Some(latest)) = (&view.installed, &view.latest) {
-        if compare_tags(&latest.tag, &inst.current).is_gt() {
-            view.update = Some(latest.clone());
-        }
+        view.update = update_for(inst, latest);
     }
     view.releases = releases;
 }
@@ -438,7 +449,7 @@ pub async fn resolve_release(core: &SharedCore, product_id: &str, tag: Option<&s
     let all = source_releases(core, &p).await?;
     let channel = core.channel_for(&p);
     let release = match tag {
-        Some(t) => all.into_iter().find(|r| r.tag_name == t).ok_or_else(|| anyhow!("找不到版本 {t}"))?,
+        Some(t) => all.into_iter().find(|r| !r.draft && crate::versions::tags_equal(&r.tag_name, t)).ok_or_else(|| anyhow!("找不到版本 {t}（可用 cyw versions {} 查看所有版本）", p.id))?,
         None => {
             let mut rs: Vec<GhRelease> = all
                 .into_iter()
@@ -453,11 +464,30 @@ pub async fn resolve_release(core: &SharedCore, product_id: &str, tag: Option<&s
     Ok((p, release, asset))
 }
 
+/// Is `latest` an update for this product? Never a downgrade, never a version already installed and default.
+/// * not pinned: newer than the default → update (switches to it if it is already on disk);
+/// * pinned (the user chose the default): only a version newer than *every* installed version of that channel,
+///   which is installed alongside without moving the default.
+pub fn update_for(inst: &InstalledApp, latest: &ReleaseView) -> Option<ReleaseView> {
+    if !compare_tags(&latest.tag, &inst.current).is_gt() {
+        return None;
+    }
+    if inst.default_pinned && inst.versions.iter().any(|v| !compare_tags(&latest.tag, &v.tag).is_gt()) {
+        return None;
+    }
+    Some(latest.clone())
+}
+
 pub fn launch_current(core: &Core, product_id: &str) -> anyhow::Result<()> {
+    launch_version(core, product_id, None).map(|_| ())
+}
+
+/// GUI "Open" for the default version (`tag = None`) or a specific installed version.
+pub fn launch_version(core: &Core, product_id: &str, tag: Option<&str>) -> anyhow::Result<crate::launch::Started> {
     if let Some(bin) = crate::cli_path::binary_name(&core.product(product_id)?) {
         bail!("這是命令列工具，沒有視窗可以開啟：請在終端機執行 {bin}（可先「加入 PATH」）");
     }
-    crate::launch::launch(core, product_id, &[], crate::launch::Mode::Detach).map(|_| ())
+    crate::launch::launch_ref(core, product_id, tag, &[], crate::launch::Mode::Detach, crate::dataguard::DataChoice::Default)
 }
 
 pub fn uninstall(core: &Core, product_id: &str) -> anyhow::Result<()> {
@@ -471,6 +501,7 @@ pub fn uninstall(core: &Core, product_id: &str) -> anyhow::Result<()> {
         // only CYW's own install folders; the app's user data (projects, settings, databases) lives elsewhere
         for v in &app.versions {
             install::uninstall_dir(&v.dir, v.kind)?;
+            let _ = crate::shared::release(&core.paths, &crate::shared::owner(&id, &v.tag));
         }
         for name in std::iter::once(&id).chain(legacy.iter()) {
             let pdir = install::product_dir(&core.paths.apps, name);
@@ -488,40 +519,106 @@ pub fn switch_to(core: &Core, product_id: &str, tag: &str) -> anyhow::Result<boo
     let id = core.product(product_id)?.id.clone();
     core.modify_installed(|db| {
         let Some(app) = db.apps.get_mut(&id) else { return Ok(false) };
-        if !app.versions.iter().any(|v| v.tag == tag && v.launch.exists()) {
-            return Ok(false);
+        let Some(v) = app.version(tag).filter(|v| v.launch.exists()) else { return Ok(false) };
+        if v.verification.any_failed() {
+            bail!("{} 的驗證紀錄有失敗項目，拒絕使用", v.tag);
         }
-        app.current = tag.to_string();
+        app.current = v.tag.clone();
         Ok(true)
     })
 }
 
-/// Switch back to the most recent previous version that is still on disk.
+/// `cyw use P@tag` / "set as default": make an installed version the default launch version. `pin` keeps it
+/// the default when updates arrive (they install alongside); without it the default follows updates again.
+pub fn set_default(core: &Core, product_id: &str, tag: &str, pin: bool) -> anyhow::Result<String> {
+    let id = core.product(product_id)?.id.clone();
+    core.modify_installed(|db| {
+        let app = db.apps.get_mut(&id).ok_or_else(|| anyhow!("{id} 尚未安裝"))?;
+        let v = app.version(tag).ok_or_else(|| anyhow!("{id} 尚未安裝版本 {tag}（可用 cyw install {id}@{tag} 安裝）"))?;
+        if !v.launch.exists() {
+            bail!("找不到程式檔：{}", v.launch.display());
+        }
+        if v.verification.any_failed() {
+            bail!("{} 的驗證紀錄有失敗項目，拒絕使用", v.tag);
+        }
+        let t = v.tag.clone();
+        app.current = t.clone();
+        app.default_pinned = pin;
+        Ok(t)
+    })
+}
+
+/// Switch back to the previous version still on disk: the newest one older than the default, preferring the
+/// default's own channel (a stable rollback never jumps to a beta). The choice is pinned, so the next update
+/// check does not move the default forward again.
 pub fn rollback(core: &Core, product_id: &str) -> anyhow::Result<String> {
     let id = core.product(product_id)?.id.clone();
     core.modify_installed(|db| {
         let app = db.apps.get_mut(&id).ok_or_else(|| anyhow!("尚未安裝"))?;
         let cur = app.current.clone();
-        let target = app
-            .versions
-            .iter()
-            .filter(|v| v.tag != cur && v.launch.exists())
-            .max_by(|a, b| compare_tags(&a.tag, &b.tag))
-            .map(|v| v.tag.clone())
-            .ok_or_else(|| anyhow!("沒有可回復的舊版本"))?;
+        let ch = app.current_version().map(|v| v.channel());
+        let older = |v: &&InstalledVersion| !crate::versions::tags_equal(&v.tag, &cur) && v.launch.exists() && compare_tags(&v.tag, &cur).is_lt() && !v.verification.any_failed();
+        let pick = |same: bool| app.versions.iter().filter(older).filter(|v| !same || Some(v.channel()) == ch).max_by(|a, b| compare_tags(&a.tag, &b.tag)).map(|v| v.tag.clone());
+        let target = pick(true).or_else(|| pick(false)).ok_or_else(|| anyhow!("沒有可回復的舊版本"))?;
         app.current = target.clone();
+        app.default_pinned = true;
         Ok(target)
     })
 }
 
-/// Remove versions beyond the retention setting (never the current one).
-pub fn prune_versions(app: &mut InstalledApp, keep_previous: usize) {
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionRemoved {
+    pub product: String,
+    pub removed: String,
+    /// The new default when the removed version was the default.
+    pub new_default: Option<String>,
+    /// It was the last installed version: the product is no longer installed.
+    pub product_removed: bool,
+}
+
+/// Uninstall one version (its install folder only; user data, data profiles and other versions stay).
+/// Removing the default makes the newest remaining version of the same channel (else the newest) the default.
+pub fn uninstall_version(core: &Core, product_id: &str, tag: &str) -> anyhow::Result<VersionRemoved> {
+    let p = core.product(product_id)?;
+    let id = p.id.clone();
+    let app = core.installed_app(&id).ok_or_else(|| anyhow!("{id} 尚未安裝"))?;
+    let v = app.version(tag).cloned().ok_or_else(|| anyhow!("{id} 尚未安裝版本 {tag}"))?;
+    if crate::procs::running_under(&v.dir) {
+        bail!("{id} {} 正在執行，請先關閉後再解除安裝", v.tag);
+    }
+    if app.versions.len() == 1 {
+        uninstall(core, &id)?;
+        return Ok(VersionRemoved { product: id, removed: v.tag, new_default: None, product_removed: true });
+    }
+    core.modify_installed(|db| {
+        let app = db.apps.get_mut(&id).ok_or_else(|| anyhow!("{id} 尚未安裝"))?;
+        install::uninstall_dir(&v.dir, v.kind)?;
+        let _ = crate::shared::release(&core.paths, &crate::shared::owner(&id, &v.tag));
+        app.versions.retain(|x| x.tag != v.tag);
+        let mut new_default = None;
+        if crate::versions::tags_equal(&app.current, &v.tag) {
+            let ch = v.channel();
+            let best = |same: bool| app.versions.iter().filter(|x| !same || x.channel() == ch).max_by(|a, b| compare_tags(&a.tag, &b.tag)).map(|x| x.tag.clone());
+            let t = best(true).or_else(|| best(false)).ok_or_else(|| anyhow!("沒有其他版本"))?;
+            app.current = t.clone();
+            app.default_pinned = false;
+            new_default = Some(t);
+        }
+        Ok(VersionRemoved { product: id.clone(), removed: v.tag.clone(), new_default, product_removed: false })
+    })
+}
+
+/// Automatic retention after an update: of the versions an update installed (not `keep`), in the channel of
+/// the new version, keep `keep_previous` older ones. Never the default, never one installed on purpose, never
+/// another channel's version, never a running one. Returns the removed tags.
+pub fn prune_versions(paths: &crate::paths::Paths, app: &mut InstalledApp, keep_previous: usize, channel: crate::github::Channel, newest: &str) -> Vec<String> {
     let cur = app.current.clone();
     app.versions.sort_by(|a, b| compare_tags(&b.tag, &a.tag));
     let mut kept = 0;
     let mut remove = vec![];
     for v in &app.versions {
-        if v.tag == cur {
+        if v.tag == cur || v.keep || v.channel() != channel || !compare_tags(&v.tag, newest).is_lt() {
             continue;
         }
         if kept < keep_previous {
@@ -530,14 +627,18 @@ pub fn prune_versions(app: &mut InstalledApp, keep_previous: usize) {
             remove.push(v.clone());
         }
     }
+    let mut removed = vec![];
     for v in remove {
         if crate::procs::running_under(&v.dir) {
             continue; // still in use: keep it, prune on a later update
         }
         if install::uninstall_dir(&v.dir, v.kind).is_ok() {
+            let _ = crate::shared::release(paths, &crate::shared::owner(&app.product_id, &v.tag));
             app.versions.retain(|x| x.tag != v.tag);
+            removed.push(v.tag);
         }
     }
+    removed
 }
 
 /// At startup: drop records whose files vanished, and clean stale staging dirs.
@@ -568,6 +669,11 @@ fn verify_installed_db(core: &Core, db: &mut InstalledDb) -> usize {
     }
     db.apps.retain(|_, a| !a.versions.is_empty());
     broken
+}
+
+/// Is this installed version running?
+pub fn version_running(core: &Core, product_id: &str, tag: &str) -> bool {
+    core.installed_app(product_id).and_then(|a| a.version(tag).map(|v| crate::procs::running_under(&v.dir))).unwrap_or(false)
 }
 
 /// Is any installed version of this product currently running?
@@ -616,6 +722,34 @@ pub struct InstallOutcome {
 /// * A version still kept on disk (e.g. after a rollback) is switched to instead of downloaded again.
 /// * Otherwise the release is downloaded, verified (SHA-256, GitHub digest, signature) and installed.
 pub async fn request_install(core: &SharedCore, app: &App, product_id: &str, tag: Option<String>, defer_if_running: bool) -> anyhow::Result<InstallOutcome> {
+    let opts = crate::downloads::EnqueueOpts { make_default: if tag.is_some() { Some(true) } else { None }, keep: false };
+    request_install_with(core, app, product_id, tag, defer_if_running, opts).await
+}
+
+/// Install one more version next to the installed ones (`cyw install P@tag`, the versions page). Nothing that is
+/// installed is replaced or removed; the new version becomes the default only when `make_default` (or when it is
+/// the product's first version). Running versions are not affected, so this never waits for the app to close.
+pub async fn install_version(core: &SharedCore, app: &App, product_id: &str, tag: Option<String>, make_default: bool) -> anyhow::Result<InstallOutcome> {
+    let id = core.product(product_id)?.id.clone();
+    if let (Some(t), Some(a)) = (&tag, core.installed_app(&id)) {
+        if let Some(v) = a.version(t) {
+            if v.launch.exists() {
+                if make_default {
+                    let t = set_default(core, &id, t, true)?;
+                    core.notify_apps_changed(app);
+                    return Ok(InstallOutcome { job_id: None, switched_to: Some(t), deferred: false });
+                }
+                bail!("{id} {} 已安裝（可用 cyw use {id}@{} 設為預設版本）", v.tag, v.tag);
+            }
+        }
+    }
+    ensure_not_busy(core, &id)?;
+    let opts = crate::downloads::EnqueueOpts { make_default: Some(make_default), keep: true };
+    let job = crate::downloads::enqueue_with(core, app, &id, tag, opts).await?;
+    Ok(InstallOutcome { job_id: Some(job), switched_to: None, deferred: false })
+}
+
+pub async fn request_install_with(core: &SharedCore, app: &App, product_id: &str, tag: Option<String>, defer_if_running: bool, opts: crate::downloads::EnqueueOpts) -> anyhow::Result<InstallOutcome> {
     let id = core.product(product_id)?.id.clone();
     if core.installed_app(&id).is_some() && is_running(core, &id) {
         if !defer_if_running {
@@ -632,6 +766,225 @@ pub async fn request_install(core: &SharedCore, app: &App, product_id: &str, tag
             return Ok(InstallOutcome { job_id: None, switched_to: Some(t.clone()), deferred: false });
         }
     }
-    let job = crate::downloads::enqueue(core, app, &id, tag).await?;
+    let job = crate::downloads::enqueue_with(core, app, &id, tag, opts).await?;
     Ok(InstallOutcome { job_id: Some(job), switched_to: None, deferred: false })
+}
+
+// ------------------------------------------------------------------------------------------- versions
+
+/// Verification summary of one version, as shown next to it.
+/// `signed` = SHA-256 and signature passed · `checksum` = SHA-256 passed, no signature configured for the product ·
+/// `unverified` = no check could be made (records from old CYW builds) · `failed` · `not-installed`.
+pub fn verify_summary(r: &crate::verify::VerifyReport) -> &'static str {
+    use crate::verify::CheckStatus::*;
+    if r.any_failed() {
+        return "failed";
+    }
+    let sha_ok = r.github_digest.status == Passed || r.checksum_file.status == Passed;
+    match (r.signature.status, sha_ok) {
+        (Passed, _) => "signed",
+        (_, true) => "checksum",
+        _ => "unverified",
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionView {
+    pub tag: String,
+    pub name: String,
+    pub channel: Channel,
+    pub published_at: Option<String>,
+    pub notes: String,
+    pub html_url: Option<String>,
+    /// Release file for this platform (None: no build for this platform, or the release is gone).
+    pub asset: Option<SelectedAsset>,
+    /// Download size (release) or installed size.
+    pub size: u64,
+    pub installed: bool,
+    pub is_default: bool,
+    pub installed_at: Option<u64>,
+    pub kept_on_purpose: bool,
+    pub running: bool,
+    pub dir: Option<std::path::PathBuf>,
+    pub verification: Option<crate::verify::VerifyReport>,
+    /// `verify_summary`, or `not-installed`.
+    pub verify: &'static str,
+    pub data_compat: String,
+    /// Data profile this version starts with by default (or the refusal reason).
+    pub data_profile: Option<String>,
+    pub data_problem: Option<String>,
+    /// Bytes this version shares with other versions through the shared store.
+    pub shared_bytes: u64,
+    /// The release no longer lists this version (installed only).
+    pub release_missing: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductVersions {
+    pub product: ProductView,
+    pub default: Option<String>,
+    pub default_pinned: bool,
+    /// Every version: releases of all channels plus installed ones, newest first.
+    pub versions: Vec<VersionView>,
+    pub policy: crate::dataguard::DataPolicy,
+    pub profiles: Vec<crate::dataguard::ProfileView>,
+    pub shared: crate::shared::Stats,
+}
+
+/// All versions of one product (every channel; the channel setting only decides what counts as an update).
+pub async fn versions_view(core: &SharedCore, product_id: &str, force: bool) -> anyhow::Result<ProductVersions> {
+    let p = core.product(product_id)?;
+    let view = product_view(core, &p, force).await;
+    let releases = if p.repo.is_some() || p.source == crate::source::Source::Ce { source_releases(core, &p).await.unwrap_or_default() } else { vec![] };
+    let inst = core.installed_app(&p.id);
+    let mut out: Vec<VersionView> = vec![];
+    for r in releases.iter().filter(|r| !r.draft) {
+        let asset = select_asset(&p, r, &core.platform);
+        let iv = inst.as_ref().and_then(|a| a.version(&r.tag_name));
+        let notes = r.body.clone().unwrap_or_default();
+        out.push(VersionView {
+            tag: r.tag_name.clone(),
+            name: r.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| r.tag_name.clone()),
+            channel: classify(r),
+            published_at: r.published_at.clone(),
+            html_url: Some(r.html_url.clone()),
+            size: iv.map(|v| v.size).or(asset.as_ref().map(|a| a.size)).unwrap_or(0),
+            asset,
+            installed: iv.is_some(),
+            is_default: inst.as_ref().is_some_and(|a| iv.is_some_and(|v| v.tag == a.current)),
+            installed_at: iv.map(|v| v.installed_at),
+            kept_on_purpose: iv.is_some_and(|v| v.keep),
+            running: iv.is_some_and(|v| crate::procs::running_under(&v.dir)),
+            dir: iv.map(|v| v.dir.clone()),
+            verification: iv.map(|v| v.verification.clone()),
+            verify: iv.map(|v| verify_summary(&v.verification)).unwrap_or("not-installed"),
+            data_compat: iv.map(|v| v.compat()).unwrap_or_else(|| crate::versions::derive_compat(&r.tag_name, crate::versions::declared_schema(&notes))),
+            notes,
+            data_profile: None,
+            data_problem: None,
+            shared_bytes: iv.map(|v| crate::shared::shared_bytes(&core.paths, &crate::shared::owner(&p.id, &v.tag))).unwrap_or(0),
+            release_missing: false,
+        });
+    }
+    if let Some(a) = &inst {
+        for v in &a.versions {
+            if out.iter().any(|x| crate::versions::tags_equal(&x.tag, &v.tag)) {
+                continue;
+            }
+            out.push(VersionView {
+                tag: v.tag.clone(),
+                name: v.tag.clone(),
+                channel: v.channel(),
+                published_at: v.published_at.clone(),
+                notes: v.notes.clone().unwrap_or_default(),
+                html_url: None,
+                asset: None,
+                size: v.size,
+                installed: true,
+                is_default: v.tag == a.current,
+                installed_at: Some(v.installed_at),
+                kept_on_purpose: v.keep,
+                running: crate::procs::running_under(&v.dir),
+                dir: Some(v.dir.clone()),
+                verification: Some(v.verification.clone()),
+                verify: verify_summary(&v.verification),
+                data_compat: v.compat(),
+                data_profile: None,
+                data_problem: None,
+                shared_bytes: crate::shared::shared_bytes(&core.paths, &crate::shared::owner(&p.id, &v.tag)),
+                release_missing: !releases.is_empty(),
+            });
+        }
+    }
+    // where each installed version would keep its data (guard applied, nothing created)
+    if let Some(a) = &inst {
+        for vv in out.iter_mut().filter(|x| x.installed) {
+            if let Some(v) = a.version(&vv.tag) {
+                match crate::dataguard::plan(core, &p, v, crate::dataguard::DataChoice::Default) {
+                    Ok(pl) => vv.data_profile = Some(pl.profile),
+                    Err(e) => vv.data_problem = Some(e.to_string()),
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| compare_tags(&b.tag, &a.tag));
+    Ok(ProductVersions {
+        default: inst.as_ref().map(|a| a.current.clone()),
+        default_pinned: inst.as_ref().is_some_and(|a| a.default_pinned),
+        versions: out,
+        policy: crate::dataguard::policy(core, &p.id),
+        profiles: crate::dataguard::profiles(core, &p.id),
+        shared: crate::shared::stats(&core.paths),
+        product: view,
+    })
+}
+
+/// Change a product's data policy (settings.json, under the cross-process lock).
+pub fn set_data_policy(core: &Core, product_id: &str, policy: crate::dataguard::DataPolicy) -> anyhow::Result<()> {
+    let id = core.product(product_id)?.id.clone();
+    core.modify_settings(|s| {
+        if policy == crate::dataguard::DataPolicy::default() {
+            s.data_policies.remove(&id);
+        } else {
+            s.data_policies.insert(id.clone(), policy);
+        }
+    })
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+    use crate::github::Channel;
+    use crate::verify::{Check, CheckStatus, VerifyReport};
+
+    fn v(tag: &str, keep: bool) -> InstalledVersion {
+        InstalledVersion { tag: tag.into(), channel: Some(crate::github::classify_tag(tag, false)), keep, dir: std::env::temp_dir().join("cyw-nonexistent-version-dir").join(tag), ..Default::default() }
+    }
+
+    #[test]
+    fn retention_only_touches_older_auto_installed_versions_of_the_same_channel() {
+        let root = std::env::temp_dir().join(format!("cyw-prune-{}", std::process::id()));
+        let paths = crate::paths::Paths::for_test(&root);
+        let mut app = InstalledApp {
+            product_id: "X".into(),
+            current: "v1.3.0".into(),
+            versions: vec![v("v1.0.0", false), v("v1.1.0", true), v("v1.2.0", false), v("v1.3.0", false), v("v2.0.0-beta", false), v("v0.9.0", false)],
+            ..Default::default()
+        };
+        let removed = prune_versions(&paths, &mut app, 1, Channel::Stable, "v1.3.0");
+        // keeps: default v1.3.0, one previous (v1.2.0), the explicitly installed v1.1.0, the beta
+        assert_eq!(removed, vec!["v1.0.0".to_string(), "v0.9.0".to_string()]);
+        let tags: Vec<&str> = app.versions.iter().map(|v| v.tag.as_str()).collect();
+        assert_eq!(tags, vec!["v2.0.0-beta", "v1.3.0", "v1.2.0", "v1.1.0"]);
+        // a pinned older default is never pruned even when a newer version arrives
+        let mut app = InstalledApp { product_id: "X".into(), current: "v1.0.0".into(), default_pinned: true, versions: vec![v("v1.0.0", false), v("v1.1.0", false), v("v1.2.0", false)], ..Default::default() };
+        prune_versions(&paths, &mut app, 0, Channel::Stable, "v1.2.0");
+        assert!(app.version("v1.0.0").is_some() && app.version("v1.2.0").is_some());
+    }
+
+    #[test]
+    fn update_is_never_a_downgrade_and_respects_a_pinned_default() {
+        let rel = |t: &str| ReleaseView { tag: t.into(), name: t.into(), channel: Channel::Stable, published_at: None, html_url: String::new(), notes: String::new(), asset: None };
+        let mut a = InstalledApp { product_id: "X".into(), current: "v1.0.0".into(), versions: vec![v("v1.0.0", false), v("v1.1.0", false)], ..Default::default() };
+        assert!(update_for(&a, &rel("v1.1.0")).is_some(), "not pinned: switch forward to the kept newer version");
+        assert!(update_for(&a, &rel("v0.9.0")).is_none());
+        a.default_pinned = true;
+        assert!(update_for(&a, &rel("v1.1.0")).is_none(), "pinned: no nagging about a version already installed");
+        assert!(update_for(&a, &rel("v1.2.0")).is_some(), "pinned: a genuinely new release is still offered");
+    }
+
+    #[test]
+    fn verification_summary() {
+        let c = |s| Check::new(s, "");
+        let mut r = VerifyReport { sha256: "x".into(), github_digest: c(CheckStatus::Passed), checksum_file: c(CheckStatus::NotAvailable), signature: c(CheckStatus::Passed) };
+        assert_eq!(verify_summary(&r), "signed");
+        r.signature = c(CheckStatus::NotConfigured);
+        assert_eq!(verify_summary(&r), "checksum");
+        r.github_digest = c(CheckStatus::NotAvailable);
+        assert_eq!(verify_summary(&r), "unverified");
+        r.checksum_file = c(CheckStatus::Failed);
+        assert_eq!(verify_summary(&r), "failed");
+    }
 }

@@ -45,6 +45,9 @@ pub struct Settings {
     pub mode: crate::source::Mode,
     /// Opt-in: send anonymous CE download counts (no account, no device id). Default off.
     pub ce_download_stats: bool,
+    /// Per-product data separation and data-guard policy (see `dataguard`). Absent = defaults
+    /// (prerelease data isolated from stable, incompatible data refused).
+    pub data_policies: BTreeMap<String, crate::dataguard::DataPolicy>,
 }
 
 impl Default for Settings {
@@ -60,6 +63,7 @@ impl Default for Settings {
             ui_motion: UiMotion::System,
             mode: crate::source::Mode::Official,
             ce_download_stats: false,
+            data_policies: BTreeMap::new(),
         }
     }
 }

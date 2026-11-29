@@ -261,6 +261,7 @@ impl CeIndex {
             default_channel: None,
             plugin_index: None,
             source: Source::Ce,
+            data: None,
         })
     }
 

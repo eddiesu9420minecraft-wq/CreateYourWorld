@@ -167,6 +167,12 @@ fn job(id: &str, source: Source, signer: Option<String>, sig: bool) -> JobInfo {
         signature: None,
         source,
         signer_key: signer,
+        make_default: None,
+        keep: false,
+        published_at: None,
+        notes: None,
+        data_schema: None,
+        channel: None,
     }
 }
 
