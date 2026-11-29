@@ -119,6 +119,13 @@ struct Persisted {
     max_revocation_sequence: u64,
 }
 
+/// CE is usable only when this build has both an online service and a CE trust root. Release builds of
+/// v0.2.0-alpha have neither (both are set after the Owner's key ceremony and deployment), so the app hides
+/// the mode switch; the CLI still lets you switch but says nothing can be listed or installed.
+pub fn available() -> bool {
+    crate::feedback::client::configured_base().is_some() && pikara_secure::keys::ce_root_pubkey().is_some()
+}
+
 pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

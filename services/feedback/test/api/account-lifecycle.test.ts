@@ -80,7 +80,8 @@ describe("account lifecycle", () => {
     const key = base32Decode(setup.body.secret);
     const wrong = await callJson("POST", "/v1/account/2fa/enable", { token: access, body: { code: "000000" } });
     expect(wrong.status).toBe(400);
-    const en = await callJson("POST", "/v1/account/2fa/enable", { token: access, body: { code: await hotp(key, totpStep()) } });
+    const step0 = totpStep(); // one step for the whole flow: a step boundary mid-test must not turn the replay into a fresh code
+    const en = await callJson("POST", "/v1/account/2fa/enable", { token: access, body: { code: await hotp(key, step0) } });
     expect(en.status).toBe(200);
     expect(en.body.recovery_codes).toHaveLength(10);
     // the TOTP secret is stored encrypted
@@ -90,14 +91,14 @@ describe("account lifecycle", () => {
     const mfa = await passwordLogin(email);
     expect(mfa.body).toMatchObject({ mfa_required: true });
     expect(mfa.body.access_token).toBeUndefined();
-    const replay = await callJson("POST", "/v1/account/login/2fa", { body: { mfa_token: mfa.body.mfa_token, code: await hotp(key, totpStep()) } });
+    const replay = await callJson("POST", "/v1/account/login/2fa", { body: { mfa_token: mfa.body.mfa_token, code: await hotp(key, step0) } });
     expect(replay.status).toBe(401); // the same step was already used for enable
     const viaRecovery = await callJson("POST", "/v1/account/login/2fa", { body: { mfa_token: mfa.body.mfa_token, recovery_code: en.body.recovery_codes[0] } });
     expect(viaRecovery.status).toBe(200);
     const mfa2 = await passwordLogin(email);
     const reused = await callJson("POST", "/v1/account/login/2fa", { body: { mfa_token: mfa2.body.mfa_token, recovery_code: en.body.recovery_codes[0] } });
     expect(reused.status).toBe(401); // recovery codes are single use
-    const viaNext = await callJson("POST", "/v1/account/login/2fa", { body: { mfa_token: mfa2.body.mfa_token, code: await hotp(key, totpStep() + 1) } });
+    const viaNext = await callJson("POST", "/v1/account/login/2fa", { body: { mfa_token: mfa2.body.mfa_token, code: await hotp(key, step0 + 1) } });
     expect(viaNext.status).toBe(200);
     access = viaNext.body.access_token;
 

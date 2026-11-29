@@ -2,6 +2,24 @@
 
 狀態：**本機開發完成，尚未部署**。後端在本機（wrangler dev／Miniflare）完整運作；Cloudflare 帳號、D1、R2、GitHub OAuth App、Token 與 Webhook Secret 都**尚未建立**，需要你的批准。
 
+## v0.2.0-alpha 發布候選版的功能狀態（2026-11-29）
+
+正式版安裝包**沒有內建線上服務網址**（`CYW_FEEDBACK_API` 未設定）和 **CE 根公鑰**（`CE_ROOT_PUBKEY = None`）。所以下面「線上」的功能在 v0.2.0-alpha 中都是**停用**的，畫面會顯示「線上服務尚未部署」，不會連線、不會送出資料。部署（下方 13 項，全部需要你批准）之後才會啟用。
+
+| 功能 | 狀態 | 測試方式 |
+|---|---|---|
+| 官方軟體的安裝、更新、啟動（免登入） | **可用** | 單元測試、Windows 實機；CI 四平台 |
+| 反饋中心：撰寫、遮蔽、上傳前預覽 | **可用**（只能在本機預覽，無法送出） | 單元測試、Windows 實機 GUI |
+| `--open-feedback <ProductId>`、`cyw feedback` | **可用**（開啟視窗／終端機預覽；不會送出） | 單元＋CLI 測試、Windows 實機（單一執行個體） |
+| 法律與隱私中心：檢視條款、本機同意紀錄 | **可用**；條款全文是**草稿** | 單元測試、Windows 實機 GUI |
+| 送出反饋、投票、留言、通知、開發者回覆、角色 | **停用**（需要線上服務） | 本機 Worker：API＋安全測試、GUI 端到端 58／58 |
+| CYW 帳號（註冊、2FA、裝置、匯出／刪除） | **停用**（需要線上服務） | 本機 Worker＋Windows 認證管理員；macOS Keychain、Linux Secret Service **未實機測試** |
+| 開發者中心、CE 社群模式 | **停用**：沒有線上服務或 CE 根公鑰時，**官方／CE 切換按鈕會隱藏**（`cyw_core::ce::available()`） | 本機 Worker＋一次性 CE 根 |
+| 條款遠端更新（版本、SHA-256、簽章） | **停用**（需要線上服務與離線簽署的清單） | 單元＋API 測試 |
+| GitHub Issues 雙向同步、release 通知 | **停用**；**只用模擬的 GitHub 測過**，從未連到真的 GitHub | Worker API 測試（模擬 fetch） |
+| Email（Resend）、人機驗證（Turnstile）、GitHub 登入 | **停用**；**只用模擬服務測過** | Worker API 測試 |
+| macOS ARM64／Intel、Linux 的 GUI | 建置與自動測試通過；**沒有實機 GUI 測試** | CI（macos-15、macos-15-intel、ubuntu-22.04） |
+
 架構（2026-11-28 由你選定）：
 - **後端**：Cloudflare Worker＋D1＋R2，程式在 `services/feedback/`。採本機優先開發。
 - **身分**：GitHub 裝置登入。

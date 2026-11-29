@@ -426,6 +426,9 @@ fn mode_cmd(core: &SharedCore, out: &Out, action: ModeAction) -> anyhow::Result<
     };
     if target.is_some() {
         out.ok(&format!("已切換為 {label}；已安裝的軟體、設定與下載工作都保留"));
+        if mode == Mode::Ce && !cyw_core::ce::available() {
+            out.warn("這個版本尚未啟用 CE（沒有線上服務或 CE 根金鑰）：不會列出或安裝任何社群軟體");
+        }
     } else {
         out.print(&format!("mode: {label}"));
     }

@@ -206,6 +206,10 @@ function ModeSwitch() {
   const [busy, setBusy] = useState(false);
   const [gate, setGate] = useState<LegalDoc[] | null>(null);
   const mode: Mode = settings?.mode ?? "official";
+  // Fence: CE needs the online service and the CE root key in this build (neither ships in v0.2.0-alpha).
+  // Still shown while already in CE mode (e.g. switched by `cyw mode ce`), so the user can switch back.
+  const [available, setAvailable] = useState<boolean | null>(null);
+  useEffect(() => { api.ceStatus().then((s) => setAvailable(s.available)).catch(() => setAvailable(false)); }, []);
   const pick = async (m: Mode) => {
     if (m === mode || busy) return;
     setBusy(true);
@@ -218,6 +222,7 @@ function ModeSwitch() {
       toast("info", m === "ce" ? "已切換到 CYW-CE 社群模式：顯示第三方作者發布的軟體" : "已切換到 Pikara 官方模式");
     } catch (e) { toast("error", errText(e)); } finally { setBusy(false); }
   };
+  if (!available && mode !== "ce") return null;
   return (
     <>
     <AnimatePresence>
@@ -228,7 +233,7 @@ function ModeSwitch() {
     </AnimatePresence>
     <div className="mode-switch" role="radiogroup" aria-label="軟體庫模式">
       <button role="radio" aria-checked={mode === "official"} className={mode === "official" ? "on" : ""} onClick={() => pick("official")}>官方</button>
-      <button role="radio" aria-checked={mode === "ce"} className={mode === "ce" ? "on ce" : ""} onClick={() => pick("ce")}>社群 CE</button>
+      <button role="radio" aria-checked={mode === "ce"} className={mode === "ce" ? "on ce" : ""} disabled={!available} title={available ? undefined : "這個版本尚未啟用 CE"} onClick={() => pick("ce")}>社群 CE</button>
     </div>
     </>
   );

@@ -154,6 +154,8 @@ async fn get_ce_products(core: State<'_, SharedCore>) -> Res<Vec<ProductView>> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CeStatus {
+    /// Online service and CE root both present; otherwise the UI hides the Official/CE switch.
+    available: bool,
     root_configured: bool,
     loaded: bool,
     sequence: Option<u64>,
@@ -165,6 +167,7 @@ struct CeStatus {
 fn ce_status_of(core: &hub::Core) -> CeStatus {
     let st = core.ce.read().unwrap();
     CeStatus {
+        available: ce::available(),
         root_configured: pikara_secure::keys::ce_root_pubkey().is_some(),
         loaded: st.index.is_some(),
         sequence: st.index.as_ref().map(|i| i.sequence),

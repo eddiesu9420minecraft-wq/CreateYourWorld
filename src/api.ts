@@ -58,7 +58,7 @@ export interface CeMeta {
   namespace: string; author: string; authorUserId: string; authorVerified: boolean; authorKeyId: string;
   license: string; homepage: string | null; feedbackMode: string; feedbackUrl: string | null; maintainers: string[];
 }
-export interface CeStatus { rootConfigured: boolean; loaded: boolean; sequence: number | null; packages: number; error: string | null; dropped: string[] }
+export interface CeStatus { available: boolean; rootConfigured: boolean; loaded: boolean; sequence: number | null; packages: number; error: string | null; dropped: string[] }
 export type UiMotion = "system" | "on" | "off";
 
 export interface Settings {
