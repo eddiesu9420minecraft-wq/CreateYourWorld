@@ -1,0 +1,102 @@
+# Release-candidate build + upgrade test. Publishes NOTHING: no tag, no GitHub release, no update.json change,
+# no signature (the Pikara release key never enters CI). Outputs are workflow artifacts only.
+#
+#   rc-<platform>   unsigned RC packages (the same build steps as release.yml) + SHA256SUMS.txt
+#   upgrade-windows a real NSIS-installed v0.1.3-alpha (tag + tools/test/upgrade/v0.1.3-alpha-test-feed.patch, so it
+#                   can read a LOCAL feed signed with a throwaway key) finds, verifies and installs the RC through its
+#                   auto-update mechanism; restore-on-failure and reinstall-rollback are tested too.
+name: rc
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, label: windows-x64, bundles: nsis }
+          - { os: macos-15, target: aarch64-apple-darwin, label: macos-arm64, bundles: "app,dmg" }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, label: macos-x64, bundles: "app,dmg" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "src-tauri\ncrates/pikara-secure\ncrates/cyw-cli", key: "rc-${{ matrix.target }}" }
+      - run: npm ci
+      - name: Build the RC exactly like release.yml (unsigned, no updater keys, no test features)
+        shell: bash
+        run: npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Collect, hash, and prove no test hook is in the release binaries
+        shell: bash
+        run: |
+          VER=$(jq -r .version src-tauri/tauri.conf.json); L="${{ matrix.label }}"; T="${{ matrix.target }}"
+          B="src-tauri/target/$T/release/bundle"
+          mkdir -p out
+          if [ "$L" = windows-x64 ]; then
+            cp "$(ls "$B"/nsis/*-setup.exe)" "out/CreateYourWorld_${VER}_${L}-setup.exe"
+            bins="src-tauri/target/$T/release/create-your-world.exe src-tauri/binaries/cyw-$T.exe"
+          else
+            app=$(ls -d "$B"/macos/*.app)
+            tar -C "$(dirname "$app")" -czf "out/CreateYourWorld_${VER}_${L}.app.tar.gz" "$(basename "$app")"
+            cp "$(ls "$B"/dmg/*.dmg)" "out/CreateYourWorld_${VER}_${L}.dmg"
+            bins="src-tauri/target/$T/release/create-your-world src-tauri/binaries/cyw-$T"
+          fi
+          for b in $bins; do
+            for s in PIKARA_CYW_TEST_FEED PIKARA_CYW_TEST_RELEASES PIKARA_CYW_TEST_CATALOG PIKARA_CYW_SHARE_MIN; do
+              if grep -a -q "$s" "$b"; then echo "::error::$b contains test hook $s"; exit 1; fi
+            done
+            echo "$b: no test hooks"
+          done
+          if ls out/*.sig >/dev/null 2>&1; then echo "::error::CI must not produce signatures"; exit 1; fi
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          if [ "${{ runner.os }}" = Windows ]; then
+            v=$(src-tauri/target/$T/release/create-your-world.exe --pikara-version | tr -d '\r'); c=$(src-tauri/binaries/cyw-$T.exe --pikara-version | tr -d '\r')
+          elif [ "$T" = "$(rustc -vV | sed -n 's/host: //p')" ]; then
+            v=$(src-tauri/target/$T/release/create-your-world --pikara-version); c=$(src-tauri/binaries/cyw-$T --pikara-version)
+          else v=$VER; c=$VER; echo "cross-compiled: not executed"; fi
+          echo "app $v, cyw $c"; [ "$v" = "$VER" ] && [ "$c" = "$VER" ]
+      - uses: actions/upload-artifact@v4
+        with: { name: "rc-${{ matrix.label }}", path: out/, retention-days: 30 }
+
+  upgrade-windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "old/src-tauri", key: "v013-test-feed" }
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with: { name: rc-windows-x64, path: rc }
+      - name: Build v0.1.3-alpha (tag) with the test-feed patch only
+        shell: bash
+        run: |
+          git worktree add old v0.1.3-alpha
+          git -C old apply ../tools/test/upgrade/v0.1.3-alpha-test-feed.patch
+          git -C old diff --stat
+          cd old && npm ci && npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - name: Upgrade 0.1.3-alpha → RC (auto update), restore on failure, rollback by reinstall
+        shell: pwsh
+        run: |
+          $old = (Get-ChildItem old/src-tauri/target/release/bundle/nsis/*-setup.exe).FullName
+          $new = (Get-ChildItem rc/*-setup.exe).FullName
+          ./tools/test/upgrade/windows-upgrade.ps1 -Old $old -New $new
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: upgrade-windows-evidence, path: "${{ runner.temp }}/upgrade-evidence", retention-days: 30 }

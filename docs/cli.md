@@ -103,6 +103,8 @@ cyw uninstall PikaraScienceStudio@v0.3.4
 
 ### 自我更新
 
+Create Your World 本身**不是**軟體庫中的產品：它的更新與產品的版本管理完全分開（各自的工作紀錄、狀態、畫面與指令）。只能用 `cyw self update`／`cyw self versions`（以及相同意義的 `cyw -m update`、`cyw -m list V`）或視窗「更新管理」中的 CYW 卡片；`cyw versions`、`cyw install`、`cyw use` 等產品指令不接受 `CreateYourWorld`、`create-your-world` 或 `cyw`。
+
 只會安裝簽署過的 `update.json` 所列的最新版本：簽章、SHA-256、防降級、防重送全部檢查，不能指定較舊或未簽署的版本。下載驗證後由暫存的更新程式在 `cyw` 結束後安裝；安裝失敗會自動還原舊版，紀錄在 `<資料夾>/self-update/helper.log`。CYW 視窗正在執行時會拒絕更新（結束碼 6），因為安裝程式需要替換它的檔案。開發版本不會自我更新。
 
 ## 外掛
