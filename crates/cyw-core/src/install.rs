@@ -177,8 +177,9 @@ fn populate(staging: &Path, asset: &SelectedAsset, file: &Path) -> anyhow::Resul
             archive::extract_any(file, &asset.name, staging)?;
             let target = match &asset.launch {
                 Some(name) => {
+                    // a folder named like the program (`runxc/` holding `runxc`) is not the program
                     let direct = staging.join(name);
-                    if direct.exists() { Some(direct) } else { find_named(staging, name, 5) }
+                    if is_launchable(&direct) { Some(direct) } else { find_named(staging, name, 5) }
                 }
                 None => find_executable(staging, 4),
             };
@@ -307,7 +308,12 @@ fn find_app_bundle(root: &Path) -> Option<PathBuf> {
 
 fn find_named(root: &Path, name: &str, depth: usize) -> Option<PathBuf> {
     let base = Path::new(name).file_name()?.to_owned();
-    walk(root, depth).into_iter().find(|p| p.file_name() == Some(base.as_os_str()))
+    walk(root, depth).into_iter().find(|p| p.file_name() == Some(base.as_os_str()) && is_launchable(p))
+}
+
+/// A file, or a macOS `.app` bundle; never a plain directory.
+fn is_launchable(p: &Path) -> bool {
+    p.is_file() || (p.is_dir() && p.extension().is_some_and(|x| x == "app"))
 }
 
 fn find_executable(root: &Path, depth: usize) -> Option<PathBuf> {
@@ -417,6 +423,17 @@ mod tests {
         assert!(launch.exists());
         let leftovers: Vec<_> = fs::read_dir(dir.parent().unwrap()).unwrap().filter_map(|e| e.ok()).collect();
         assert_eq!(leftovers.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launch_name_never_resolves_to_a_folder_of_the_same_name() {
+        let root = std::env::temp_dir().join(format!("cyw-test-dirname-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("tool")).unwrap();
+        fs::write(root.join("tool").join("tool"), b"bin").unwrap();
+        assert!(!is_launchable(&root.join("tool")));
+        assert_eq!(find_named(&root, "tool", 5), Some(root.join("tool").join("tool")));
         let _ = fs::remove_dir_all(&root);
     }
 }
