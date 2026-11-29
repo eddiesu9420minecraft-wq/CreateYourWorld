@@ -22,12 +22,16 @@
 | --- | --- |
 | `cyw -V` / `cyw -h` | 版本 / 說明 |
 | `cyw list software`（`cyw -m list software`） | 所有軟體、最新版本、安裝狀態 |
-| `cyw list installed` | 已安裝的軟體與保留的舊版本 |
-| `cyw download <套件> [--version <版本>] [--dry-run]` | 下載、驗證、安裝（已有該版本時直接切換，不重新下載） |
-| `cyw update <套件>` / `cyw update --all` | 更新 |
-| `cyw run <套件> [--wait\|--detach] [-- <參數…>]` | 啟動；`cyw /run <套件>`、`cyw -r <套件>` 相同 |
-| `cyw remove <套件>` | 解除安裝（軟體自己的使用者資料一律保留；沒有終端機時需要 `--yes`） |
-| `cyw rollback <套件>` | 回到上一個保留的版本 |
+| `cyw list installed` | 已安裝的軟體、預設版本與其他已安裝的版本 |
+| `cyw versions <套件> [--channel <頻道>] [--notes]` | 所有版本（四個頻道）：已安裝／預設、大小、發布日期、驗證狀態、資料設定檔；`--notes` 附更新說明 |
+| `cyw install <套件>[@<版本>] [--use] [--dry-run]` | 安裝一個版本，與已安裝的版本**並存**；不指定版本＝頻道最新版。只有 `--use`（或這是第一個版本）才會設為預設 |
+| `cyw use <套件>@<版本> [--follow]` | 把已安裝的版本設為預設啟動版本（預設會「固定」，更新不會改掉它；`--follow` 讓預設跟隨更新） |
+| `cyw uninstall <套件>@<版本>` | 解除安裝一個版本（其他版本與使用者資料保留）；不寫版本＝整個套件 |
+| `cyw download <套件>[@<版本>] [--version <版本>] [--dry-run]` | 下載、驗證、安裝並設為目前版本（已有該版本時直接切換，不重新下載） |
+| `cyw update <套件>` / `cyw update --all` | 更新（新版本另外安裝，不覆蓋舊版本） |
+| `cyw run <套件>[@<版本>] [--data default\|isolated\|shared] [--wait\|--detach] [-- <參數…>]` | 啟動預設版本或指定版本；`cyw /run`、`cyw -r` 相同 |
+| `cyw remove <套件>[@<版本>]` | 解除安裝（軟體自己的使用者資料一律保留；沒有終端機時需要 `--yes`）；寫版本時只移除該版本 |
+| `cyw rollback <套件>` | 回到預設版本之前的已安裝版本（同頻道優先），並固定為預設 |
 | `cyw path add\|remove <套件>` | 把命令列工具加入／移出使用者 PATH |
 | `cyw info <套件>` | 詳細資料 |
 | `cyw doctor` | 檢查資料夾、跨程序鎖、產品目錄、已安裝檔案、簽章金鑰、DoH、GitHub API、PATH |
@@ -48,6 +52,54 @@ cyw /run PikaraScienceStudio
 cyw /run PikaraScienceStudio -- --cli build-info
 cyw run runX -- main.rux -o main.exe
 ```
+
+### 多版本：產品與版本
+
+產品（例如 `PikaraScienceStudio`）和版本（例如 `v0.3.4`）是分開的：一個產品可以同時安裝多個版本，其中一個是**預設版本**（`cyw run <套件>` 與視窗的「開啟」啟動它）。
+
+```powershell
+cyw versions PikaraScienceStudio
+cyw install PikaraScienceStudio@v0.3.4
+cyw run PikaraScienceStudio@v0.4.0-beta
+cyw use PikaraScienceStudio@v0.3.4
+cyw uninstall PikaraScienceStudio@v0.3.4
+```
+
+- **版本寫法**：`<套件>@<版本>`。套件名稱仍是完整產品名稱、不分大小寫、沒有別名；版本可寫 `v0.3.4` 或 `0.3.4`（不分大小寫）；`@latest` 等於不寫版本。
+- **頻道**：Stable、Beta、Alpha、Nightly。`cyw versions` 列出所有頻道；產品的「更新頻道」只決定 `install`（不指定版本）與 `update` 用哪個頻道的最新版。
+- **並存，不覆蓋**：每個版本在 `<資料夾>/apps/<套件>/<版本>/`。安裝、更新都不會覆蓋或修改其他版本；已安裝的版本不會再次下載（要切換請用 `use`）。
+- **保留規則**：用 `install` 特意安裝的版本永遠保留，直到你 `uninstall`。由 `update` 帶來的版本，依設定 `keepPreviousVersions` 只保留同頻道的前幾個舊版；預設版本、其他頻道的版本、執行中的版本都不會被自動移除。
+- **預設版本**：`use` 會固定預設版本，之後的更新另外安裝，不改變預設；`use --follow` 或從未手動選過時，更新完成就成為新的預設。`rollback` 也會固定。移除預設版本時，改用同頻道最新的已安裝版本。
+- **逐版驗證**：每個版本下載後各自驗證 SHA-256（GitHub 摘要、SHA256SUMS）與發布簽章，結果記在該版本上（`cyw versions` 的 VERIFY 欄：`signed`、`checksum`＝產品尚未設定簽章公鑰、`unverified`＝舊版 CYW 的紀錄、`failed`）。驗證失敗的版本不會安裝；紀錄有失敗項目的版本不能啟動或設為預設。
+- **官方與 CE 分開**：每個套件的來源（official／ce）在安裝時固定，信任根只看來源；官方套件的版本不能加入 CE 紀錄，反之亦然。
+
+#### 資料：頻道隔離與資料格式保護
+
+- **頻道隔離（預設開啟）**：Stable 使用軟體原本的資料位置（既有專案不搬動）。Beta、Alpha、Nightly 各自使用 `<資料夾>/profiles/<套件>/<頻道>/`，透過產品的資料環境變數告訴軟體（Pikara Science Studio：`PIKARA_STUDIO_DATA`），所以測試版不會開啟或遷移正式版的資料庫。可在視窗的版本管理中改為共用。
+- **資料格式類別**：發布說明可宣告 `cyw-data-schema: N`；沒有宣告時依版本號（0.x 每個次版本、1.0 起每個主版本各為一類）。CYW 記錄每個資料設定檔被開啟過的最新類別（`<資料夾>/data-guard.json`，CYW 自己的資料夾內另有 `.cyw-profile.json`）。
+- **不相容時**：較舊類別的版本要開啟已被較新類別使用過的資料時，**拒絕啟動**（結束碼 1），並提示 `--data isolated`；或在視窗中把產品設為「不相容時自動隔離」。
+- `cyw run … --data isolated`：使用這個版本資料類別專屬的設定檔（例如 `stable@semver-0.3`）；`--data shared`：預發布版本也使用正式版的資料（仍受格式保護）。
+- 不支援資料環境變數的產品無法分開存放資料：所有版本共用軟體自己的資料，CYW 會說明，格式保護仍然有效（只能拒絕，無法隔離）。
+- 限制：只保護經由 CYW 啟動（`cyw run`、視窗的「開啟」）的情況；直接執行程式檔的捷徑不經過 CYW。
+
+#### 共用的大型檔案
+
+- 每次啟動都會提供 `PIKARA_SHARED_MODELS_DIR`（`<資料夾>/shared/models`）與 `PIKARA_SHARED_RUNTIMES_DIR`（`<資料夾>/runtimes`）。所有版本、所有資料設定檔看到的是同一個資料夾，軟體把 AI 模型與執行環境放在這裡就只需要下載一次。
+- 安裝後，版本內 32 MB 以上的檔案依 SHA-256 放進 `<資料夾>/shared/blobs/` 並以硬連結共用：不同版本中內容相同的大檔只佔一份空間。`shared/refs.json` 記錄哪些版本使用它；最後一個使用的版本被移除時才刪除。無法建立硬連結（不同磁碟、檔案系統不支援）時保留原本的複本。
+- 限制：發布檔本身包含模型時，每個版本的發布檔仍會各下載一次（它是單一個簽章檔案）；只有安裝後的檔案共用。
+
+#### 啟動時提供給程式的環境變數
+
+| 變數 | 內容 |
+| --- | --- |
+| `PIKARA_CYW_PRODUCT`、`PIKARA_CYW_VERSION`、`PIKARA_CYW_CHANNEL` | 啟動的產品、版本、頻道 |
+| `PIKARA_CYW_DATA_PROFILE` | 資料設定檔（`stable`、`beta`、`stable@semver-0.3`…） |
+| 產品的資料變數（例如 `PIKARA_STUDIO_DATA`） | 只有非 `stable` 設定檔才設定 |
+| `PIKARA_SHARED_MODELS_DIR`、`PIKARA_SHARED_RUNTIMES_DIR` | 共用的模型與執行環境資料夾 |
+
+#### 從舊版 CYW 升級
+
+舊的 `installed.json`／`settings.json` 會在第一次讀取時自動遷移（跨程序鎖內、原地進行）：每個版本補上頻道與資料格式類別，原本的「目前版本」成為預設版本。**不會重新下載、不會搬移安裝資料夾、不會刪除任何專案或使用者資料**。檔案中仍保留舊欄位（`current`），所以舊版 CYW 也讀得懂。
 
 ### 自我更新
 
@@ -108,6 +160,7 @@ cyw -m <軟體> enable|disable|rollback <外掛>
 | `GITHUB_TOKEN` / `GH_TOKEN` | 提高 GitHub API 速率限制（只送往 GitHub API） |
 | `PIKARA_CYW_DATA_DIR` | **測試專用**：使用獨立的資料夾 |
 | `PIKARA_CYW_ENV_KEY` | **測試專用**：PATH 改寫到這個 HKCU 機碼，不碰真正的 PATH |
+| `PIKARA_CYW_TEST_CATALOG`、`PIKARA_CYW_TEST_RELEASES`、`PIKARA_CYW_SHARE_MIN` | **只在 debug 版本有效**（正式版不包含這段程式）：整合測試用本機資料夾中的簽章測試發布取代 GitHub |
 
 ## 自動補全
 

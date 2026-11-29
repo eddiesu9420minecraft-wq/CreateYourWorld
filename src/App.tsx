@@ -9,6 +9,7 @@ import { AnimatePresence, MotionProvider, MotionToast, PageTransition, SPRING, m
 import { Icon } from "./components/Icon";
 import { ProductDetail } from "./components/Product";
 import { AllAppsPage, HomePage, InstalledPage, UpdatesPage } from "./pages/AppsPages";
+import { VersionsPage } from "./pages/VersionsPage";
 import { DownloadsPage, RuntimePage, SettingsPage } from "./pages/SystemPages";
 import { FeedbackPage, type ComposeIntent } from "./pages/FeedbackPage";
 import { AccountPage } from "./pages/AccountPage";
@@ -18,7 +19,7 @@ import { CommunityTermsModal, ceMissing } from "./pages/CommunityTerms";
 import { useAccountStatus } from "./pages/online";
 import type { LegalDoc } from "./api";
 
-export type Page = "home" | "apps" | "installed" | "updates" | "downloads" | "runtime" | "feedback" | "account" | "legal" | "developer" | "settings";
+export type Page = "home" | "apps" | "installed" | "updates" | "downloads" | "runtime" | "feedback" | "account" | "legal" | "developer" | "settings" | "versions";
 
 const NAV: { id: Page; label: string; icon: string; ceOnly?: boolean }[] = [
   { id: "home", label: "首頁", icon: "home" },
@@ -77,6 +78,22 @@ function ShellInner() {
   };
 
   const go = useCallback((p: Page) => setPage(p), []);
+  // a product's versions page (opened from cards, details and the installed list); "back" returns to where it came from
+  const [versionsId, setVersionsId] = useState<string | null>(null);
+  const [versionsFrom, setVersionsFrom] = useState<Page>("apps");
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (pageRef.current !== "versions") setVersionsFrom(pageRef.current);
+      setDetailId(null);
+      setVersionsId(id);
+      setPage("versions");
+    };
+    window.addEventListener("cyw:versions", on);
+    return () => window.removeEventListener("cyw:versions", on);
+  }, []);
   // other pages (e.g. Settings → Privacy Center) ask to navigate
   useEffect(() => {
     const on = (e: Event) => setPage((e as CustomEvent<Page>).detail);
@@ -181,6 +198,7 @@ function ShellInner() {
             {page === "legal" && <PrivacyCenter go={go} report={report} />}
             {page === "developer" && ce && <DeveloperPage go={go} />}
             {page === "settings" && <SettingsPage />}
+            {page === "versions" && versionsId && <VersionsPage key={versionsId} productId={versionsId} onBack={() => setPage(versionsFrom)} onDetails={setDetailId} />}
           </PageTransition>
         </main>
       </div>

@@ -45,14 +45,28 @@ pub enum Channel {
     Stable,
     Beta,
     Alpha,
+    /// Automated builds (`-nightly…` tags). Separate from alpha so an alpha subscriber never gets nightlies.
+    Nightly,
 }
 
 impl Channel {
+    pub const ALL: [Channel; 4] = [Channel::Stable, Channel::Beta, Channel::Alpha, Channel::Nightly];
+
     fn rank(self) -> u8 {
         match self {
             Channel::Stable => 0,
             Channel::Beta => 1,
             Channel::Alpha => 2,
+            Channel::Nightly => 3,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Beta => "beta",
+            Channel::Alpha => "alpha",
+            Channel::Nightly => "nightly",
         }
     }
     /// A subscriber to `self` receives releases of channel `c`.
@@ -62,17 +76,41 @@ impl Channel {
 }
 
 pub fn classify(r: &GhRelease) -> Channel {
-    let tag = r.tag_name.to_ascii_lowercase();
-    if !r.prerelease && !tag.contains('-') {
+    classify_tag(&r.tag_name, r.prerelease)
+}
+
+/// Channel of a version from its tag (and GitHub's prerelease flag).
+pub fn classify_tag(tag: &str, prerelease: bool) -> Channel {
+    let tag = tag.to_ascii_lowercase();
+    if tag.contains("nightly") {
+        return Channel::Nightly;
+    }
+    if !prerelease && !tag.contains('-') {
         Channel::Stable
     } else if tag.contains("beta") || tag.contains("-rc") || tag.contains(".rc") {
         Channel::Beta
-    } else if !r.prerelease && !(tag.contains("alpha") || tag.contains("dev") || tag.contains("nightly")) {
+    } else if !prerelease && !(tag.contains("alpha") || tag.contains("dev") || tag.contains("nightly")) {
         // A non-prerelease tag with a suffix we don't recognise is treated as stable.
         Channel::Stable
     } else {
         Channel::Alpha
     }
+}
+
+
+/// Debug builds only: the local release folder of an integration test (`PIKARA_CYW_TEST_RELEASES`).
+#[cfg(debug_assertions)]
+pub fn test_releases_dir() -> Option<PathBuf> {
+    std::env::var_os("PIKARA_CYW_TEST_RELEASES").filter(|d| !d.is_empty()).map(PathBuf::from)
+}
+
+/// Debug builds only: a `file:` URL that points inside the test release folder (anything else is refused).
+#[cfg(debug_assertions)]
+pub fn test_file_url(url: &str) -> Option<PathBuf> {
+    let dir = test_releases_dir()?;
+    let p = url::Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
+    let (p2, d2) = (std::fs::canonicalize(&p).ok()?, std::fs::canonicalize(&dir).ok()?);
+    p2.starts_with(&d2).then_some(p2)
 }
 
 pub fn parse_version(tag: &str) -> Option<semver::Version> {
@@ -197,6 +235,15 @@ impl GithubClient {
 
     /// Fetch the non-draft releases of `repo`, newest first as GitHub returns them.
     pub async fn releases(&self, repo: &str, force: bool) -> anyhow::Result<ReleasesResult> {
+        #[cfg(debug_assertions)]
+        if let Some(dir) = test_releases_dir() {
+            // integration tests only: `<dir>/<owner>__<name>.json` replaces the GitHub API (debug builds)
+            let f = dir.join(format!("{}.json", repo.replace('/', "__")));
+            if f.is_file() {
+                let releases: Vec<GhRelease> = serde_json::from_slice(&std::fs::read(&f)?)?;
+                return Ok(ReleasesResult { releases: releases.into_iter().filter(|r| !r.draft).collect(), fetched_at: now_secs(), source: "test-folder", warning: None });
+            }
+        }
         let cached = self.cached(repo);
         let now = now_secs();
 
@@ -310,6 +357,12 @@ mod tests {
         assert_eq!(classify(&rel("v1.0.0-rc.1", true)), Channel::Beta);
         assert!(Channel::Beta.includes(Channel::Stable));
         assert!(!Channel::Stable.includes(Channel::Beta));
+        assert_eq!(classify(&rel("v0.5.0-nightly.20261129", true)), Channel::Nightly);
+        assert_eq!(classify_tag("v0.4.0-beta", false), Channel::Beta);
+        assert!(Channel::Nightly.includes(Channel::Alpha));
+        assert!(!Channel::Alpha.includes(Channel::Nightly), "alpha subscribers never get nightlies");
+        let c: Channel = serde_json::from_str("\"nightly\"").unwrap();
+        assert_eq!(c, Channel::Nightly);
     }
     #[test]
     fn ordering() {

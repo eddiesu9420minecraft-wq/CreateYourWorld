@@ -220,6 +220,61 @@ fn launch_app(core: State<'_, SharedCore>, product_id: String) -> Res<()> {
     hub::launch_current(&core, &product_id).map_err(|e| format!("{e:#}"))
 }
 
+// ---------------------------------------------------------------- versions ----
+
+/// Every version of one product (all channels), with install / default / verification / data state.
+#[tauri::command]
+async fn get_versions(core: State<'_, SharedCore>, product_id: String, force: bool) -> Res<hub::ProductVersions> {
+    hub::versions_view(&core, &product_id, force).await.map_err(|e| format!("{e:#}"))
+}
+
+/// Install a version next to the installed ones (nothing installed is replaced).
+#[tauri::command]
+async fn install_version(app: AppHandle, core: State<'_, SharedCore>, product_id: String, tag: String, make_default: bool) -> Res<hub::InstallOutcome> {
+    hub::install_version(&core, &h(&app), &product_id, Some(tag), make_default).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn set_default_version(app: AppHandle, core: State<'_, SharedCore>, product_id: String, tag: String, pin: bool) -> Res<String> {
+    hub::ensure_not_busy(&core, &product_id).map_err(err)?;
+    let t = hub::set_default(&core, &product_id, &tag, pin).map_err(|e| format!("{e:#}"))?;
+    core.notify_apps_changed(&h(&app));
+    Ok(t)
+}
+
+#[tauri::command]
+async fn uninstall_version(app: AppHandle, core: State<'_, SharedCore>, product_id: String, tag: String) -> Res<hub::VersionRemoved> {
+    hub::ensure_not_busy(&core, &product_id).map_err(err)?;
+    let c = core.inner().clone();
+    let r = tokio::task::spawn_blocking(move || hub::uninstall_version(&c, &product_id, &tag)).await.map_err(err)?.map_err(|e| format!("{e:#}"))?;
+    core.notify_apps_changed(&h(&app));
+    Ok(r)
+}
+
+/// Open one installed version (GUI apps only); the data guard may refuse it.
+#[tauri::command]
+fn launch_version(app: AppHandle, core: State<'_, SharedCore>, product_id: String, tag: String, isolated: bool) -> Res<cyw_core::launch::Started> {
+    if let Some(bin) = cyw_core::cli_path::binary_name(&core.product(&product_id).map_err(err)?) {
+        return Err(format!("這是命令列工具，沒有視窗可以開啟：請在終端機執行 {bin}"));
+    }
+    let choice = if isolated { cyw_core::dataguard::DataChoice::Isolated } else { cyw_core::dataguard::DataChoice::Default };
+    let r = cyw_core::launch::launch_ref(&core, &product_id, Some(&tag), &[], cyw_core::launch::Mode::Detach, choice).map_err(|e| format!("{e:#}"))?;
+    core.notify_apps_changed(&h(&app));
+    Ok(r)
+}
+
+#[tauri::command]
+fn set_data_policy(core: State<'_, SharedCore>, product_id: String, policy: cyw_core::dataguard::DataPolicy) -> Res<()> {
+    hub::set_data_policy(&core, &product_id, policy).map_err(err)
+}
+
+#[tauri::command]
+fn open_version_folder(app: AppHandle, core: State<'_, SharedCore>, product_id: String, tag: String) -> Res<()> {
+    let inst = core.installed_app(&core.product(&product_id).map_err(err)?.id).ok_or("尚未安裝")?;
+    let v = inst.version(&tag).ok_or("找不到此版本")?;
+    app.opener().reveal_item_in_dir(&v.launch).map_err(err)
+}
+
 #[tauri::command]
 async fn uninstall_app(app: AppHandle, core: State<'_, SharedCore>, product_id: String) -> Res<()> {
     hub::ensure_not_busy(&core, &product_id).map_err(err)?;
@@ -814,9 +869,13 @@ fn take_open_feedback(core: State<'_, SharedCore>, pending: State<'_, PendingOpe
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        // must be registered first: a second process forwards its arguments here and exits
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    // A CYW with its own data folder (PIKARA_CYW_DATA_DIR, tests) is a separate instance: it never hands off to
+    // (or receives hand-offs from) the user's real CYW.
+    // Otherwise single-instance must be registered first: a second process forwards its arguments here and exits.
+    let isolated = std::env::var_os("PIKARA_CYW_DATA_DIR").is_some_and(|d| !d.is_empty());
+    let mut builder = tauri::Builder::default();
+    if !isolated {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             pikara_splash::focus(app);
             if let (Some(raw), Some(core)) = (open_feedback_arg(&argv), app.try_state::<SharedCore>()) {
                 match resolve_open(&core, &raw) {
@@ -826,7 +885,9 @@ pub fn run() {
                     None => eprintln!("[cyw] --open-feedback: not an official product id"),
                 }
             }
-        }))
+        }));
+    }
+    builder
         .manage(PendingOpen(std::sync::Mutex::new(open_feedback_arg(&std::env::args().collect::<Vec<_>>()))))
         .plugin(tauri_plugin_opener::init())
         .plugin(pikara_splash::init(splash_config()))
@@ -848,6 +909,13 @@ pub fn run() {
             get_products,
             install_app,
             launch_app,
+            get_versions,
+            install_version,
+            set_default_version,
+            uninstall_version,
+            launch_version,
+            set_data_policy,
+            open_version_folder,
             uninstall_app,
             rollback_app,
             open_app_folder,

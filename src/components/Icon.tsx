@@ -1,6 +1,8 @@
 /** Original line icons (24×24, stroke = currentColor). */
 const PATHS: Record<string, string> = {
   home: "M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z",
+  layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5",
+  star: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
   apps: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   installed: "M5 4h14v16H5zM9 9l2 2 4-4M9 15h6",
   updates: "M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5",

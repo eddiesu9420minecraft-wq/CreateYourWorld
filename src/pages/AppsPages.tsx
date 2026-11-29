@@ -2,7 +2,7 @@ import { api, ACTIVE_STATES, errText, formatBytes, formatDate, type CeStatus, ty
 import { PikaraLogo } from "@pikara/splash";
 import { useStore } from "../store";
 import { ProductGlyph } from "../components/Icon";
-import { ProductActions, ProductCard } from "../components/Product";
+import { openVersions, ProductActions, ProductCard } from "../components/Product";
 import { Badge, Button, Empty, PageHeader, VerifyBadges, VerifyDetails, useConfirm } from "../components/ui";
 import type { Page } from "../App";
 import { useEffect, useState } from "react";
@@ -49,11 +49,8 @@ export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: s
   const installed = products.filter((p) => p.installed).length;
   const updates = products.filter((p) => p.update).length;
   const active = jobs.filter((j) => ACTIVE_STATES.includes(j.state)).length;
-  const featured = products.filter((p) => p.status !== "in-development").slice(0, 3);
-  const recent = products
-    .flatMap((p) => p.releases.slice(0, 3).map((r) => ({ p, r })))
-    .sort((a, b) => (b.r.publishedAt ?? "").localeCompare(a.r.publishedAt ?? ""))
-    .slice(0, 6);
+  // the home page shows products, not versions: release lists live on each product's versions page
+  const featured = products.filter((p) => p.status !== "in-development" || p.installed).slice(0, 3);
 
   return (
     <div className="page">
@@ -85,23 +82,6 @@ export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: s
         {featured.length === 0 && <Empty icon="apps" title="尚無已發布的產品" />}
       </div>
 
-      {recent.length > 0 && (
-        <>
-          <div className="section-title">最新發布</div>
-          <div className="card list">
-            {recent.map(({ p, r }) => (
-              <div className="list-row" key={`${p.id}-${r.tag}`}>
-                <ProductGlyph glyph={p.glyph} size={34} />
-                <div className="grow">
-                  <div><b>{p.name}</b> <span className="muted">{r.tag}</span> <Badge tone={r.channel === "stable" ? "ok" : "warn"}>{r.channel}</Badge></div>
-                  <div className="small muted">{formatDate(r.publishedAt)}{r.asset ? ` · ${formatBytes(r.asset.size)}` : " · 無此平台的檔案"}</div>
-                </div>
-                <Button kind="ghost" small onClick={() => onOpen(p.id)}>查看</Button>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
     </div>
   );
 }
@@ -125,7 +105,7 @@ export function AllAppsPage({ query, onOpen }: { query: string; onOpen: (id: str
   let n = 0;
   return (
     <div className="page">
-      <PageHeader title="所有應用程式" subtitle="版本與下載檔案均即時取自各產品的 GitHub Releases。" />
+      <PageHeader title="所有應用程式" subtitle="每個產品一張卡片；各版本（Stable、Beta、Alpha、Nightly）在「管理版本」中安裝、切換與移除。" />
       <div className="row gap-8 category-tabs" role="tablist" aria-label="分類">
         {CATEGORIES.map((c) => (
           <button key={c.id} role="tab" aria-selected={cat === c.id} className={`chip category-tab${cat === c.id ? " active" : ""}`} onClick={() => setCat(c.id)}>
@@ -151,7 +131,7 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
 
   const uninstall = async (p: ProductView) => {
     const ok = await ask(`解除安裝 ${p.name}？`, (
-      <>將刪除 {p.name} 的所有已安裝版本（{p.installed!.versions.map((v) => v.tag).join("、")}）。此動作無法復原；應用程式自己的使用者資料不在此目錄內，不會被刪除。</>
+      <>將刪除 {p.name} 的所有已安裝版本（{p.installed!.versions.map((v) => v.tag).join("、")}）。此動作無法復原；應用程式自己的使用者資料不在此目錄內，不會被刪除。只想移除其中一個版本請用「管理版本」。</>
     ), "解除安裝", true);
     if (ok) {
       await run(() => api.uninstall(p.id), `已解除安裝 ${p.name}`);
@@ -169,7 +149,7 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
   return (
     <div className="page">
       {element}
-      <PageHeader title="已安裝應用程式" subtitle="每個版本安裝在獨立目錄；更新失敗不會影響目前版本。" />
+      <PageHeader title="已安裝應用程式" subtitle="每個版本安裝在獨立目錄，可同時保留多個版本；更新不會覆蓋舊版本。" />
       {list.length === 0 ? (
         <Empty icon="installed" title="尚未安裝任何應用程式">到「所有應用程式」安裝第一個 Pikara 軟體。</Empty>
       ) : (
@@ -185,13 +165,14 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
                   <div className="grow">
                     <div className="row gap-8 wrap">
                       <b>{p.name}</b>
-                      <span className="muted">{inst.current}</span>
+                      <span className="muted">預設 {inst.current}</span>
+                      {inst.versions.length > 1 && <Badge>{inst.versions.length} 個版本</Badge>}
                       {p.update && <Badge tone="gold">可更新至 {p.update.tag}</Badge>}
                     </div>
                     {cur && (
                       <div className="small muted">
                         安裝於 {formatDate(cur.installedAt)} · {cur.assetName} · {formatBytes(cur.size)}
-                        {previous.length > 0 && ` · 保留舊版 ${previous.map((v) => v.tag).join("、")}`}
+                        {previous.length > 0 && ` · 其他版本 ${previous.map((v) => v.tag).join("、")}`}
                       </div>
                     )}
                   </div>
@@ -206,7 +187,8 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
                     <VerifyBadges report={cur.verification} />
                     <VerifyDetails report={cur.verification} />
                     <div className="small muted mono">{cur.dir}</div>
-                    <Button kind="ghost" small onClick={() => onOpen(p.id)}>所有版本</Button>
+                    <Button kind="ghost" small onClick={() => openVersions(p.id)}>所有版本</Button>
+                    <Button kind="ghost" small onClick={() => onOpen(p.id)}>詳細資料</Button>
                   </div>
                 )}
               </div>

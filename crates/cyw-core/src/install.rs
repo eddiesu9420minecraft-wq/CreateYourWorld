@@ -1,11 +1,17 @@
 //! Installing, launching and removing app versions.
 //!
+//! A **product** (`InstalledApp`) has any number of installed **versions** (`InstalledVersion`), side by side,
+//! from any release channel. One of them is the product's *default* version (the JSON field keeps its historical
+//! name `current`, so earlier CYW builds still read the file); `cyw run P` and the GUI's "Open" start it, while
+//! `cyw run P@tag` starts any other installed version.
+//!
 //! Layout: `<apps>/<product-id>/<tag>/…`. Each version lives in its own directory, so an
-//! update never touches the version currently in use. Work happens in a staging directory
+//! update never touches (or overwrites) another version. Work happens in a staging directory
 //! that is only renamed into place once everything succeeded; any failure deletes the
 //! staging directory and leaves the previous install exactly as it was.
 
 use crate::archive;
+use crate::github::Channel;
 use crate::platform::SelectedAsset;
 use crate::util::{now_secs, sanitize_component};
 use crate::verify::VerifyReport;
@@ -16,10 +22,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum InstallKind {
     /// A single executable that runs in place (Windows `.exe`).
+    #[default]
     Portable,
     /// NSIS installer, run silently into the CYW-managed directory.
     Nsis,
@@ -33,7 +40,7 @@ pub enum InstallKind {
     Archive,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledVersion {
     pub tag: String,
@@ -44,13 +51,47 @@ pub struct InstalledVersion {
     pub size: u64,
     pub verification: VerifyReport,
     pub installed_at: u64,
+    /// Release channel of this version. Older records have none; `versions::migrate` fills it from the tag.
+    #[serde(default)]
+    pub channel: Option<Channel>,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    /// Changelog (release notes) captured at install, so it can be shown offline. Capped in size.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Installed on purpose (`cyw install P@tag`, "install this version"): never removed by automatic
+    /// retention after an update. Versions installed by an update are subject to `keepPreviousVersions`.
+    #[serde(default)]
+    pub keep: bool,
+    /// Data compatibility class (`schema:N` declared by the release, else derived from SemVer). Versions of
+    /// different classes must not open the same data directory (see `dataguard`).
+    #[serde(default)]
+    pub data_compat: Option<String>,
+    /// Shared-store blobs (SHA-256) this version's directory links to (see `shared`).
+    #[serde(default)]
+    pub shared: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl InstalledVersion {
+    pub fn channel(&self) -> Channel {
+        self.channel.unwrap_or_else(|| crate::github::classify_tag(&self.tag, false))
+    }
+
+    pub fn compat(&self) -> String {
+        self.data_compat.clone().unwrap_or_else(|| crate::versions::derive_compat(&self.tag, None))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledApp {
     pub product_id: String,
+    /// The default launch version (tag). Historical field name, kept for compatibility.
     pub current: String,
+    /// The user chose the default explicitly (`cyw use`, "set as default", rollback): updates install alongside
+    /// and do not move the default.
+    #[serde(default)]
+    pub default_pinned: bool,
     /// Newest first.
     pub versions: Vec<InstalledVersion>,
     /// Command-line tool: the user asked CYW to keep its binary on PATH (see `cli_path`).
@@ -65,10 +106,22 @@ impl InstalledApp {
     pub fn current_version(&self) -> Option<&InstalledVersion> {
         self.versions.iter().find(|v| v.tag == self.current)
     }
+
+    /// An installed version by tag (`v0.3.4`, `0.3.4`, case-insensitive).
+    pub fn version(&self, tag: &str) -> Option<&InstalledVersion> {
+        self.versions.iter().find(|v| crate::versions::tags_equal(&v.tag, tag))
+    }
 }
 
+/// Current layout of installed.json: 2 = multi-version (per-version channel, keep, data class).
+pub const DB_SCHEMA: u32 = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct InstalledDb {
+    /// 0/absent = written by CYW before multi-version support; migrated in place by `versions::migrate`.
+    #[serde(default)]
+    pub schema: u32,
     #[serde(default)]
     pub apps: BTreeMap<String, InstalledApp>,
 }
@@ -124,8 +177,9 @@ fn populate(staging: &Path, asset: &SelectedAsset, file: &Path) -> anyhow::Resul
             archive::extract_any(file, &asset.name, staging)?;
             let target = match &asset.launch {
                 Some(name) => {
+                    // a folder named like the program (`runxc/` holding `runxc`) is not the program
                     let direct = staging.join(name);
-                    if direct.exists() { Some(direct) } else { find_named(staging, name, 5) }
+                    if is_launchable(&direct) { Some(direct) } else { find_named(staging, name, 5) }
                 }
                 None => find_executable(staging, 4),
             };
@@ -254,7 +308,12 @@ fn find_app_bundle(root: &Path) -> Option<PathBuf> {
 
 fn find_named(root: &Path, name: &str, depth: usize) -> Option<PathBuf> {
     let base = Path::new(name).file_name()?.to_owned();
-    walk(root, depth).into_iter().find(|p| p.file_name() == Some(base.as_os_str()))
+    walk(root, depth).into_iter().find(|p| p.file_name() == Some(base.as_os_str()) && is_launchable(p))
+}
+
+/// A file, or a macOS `.app` bundle; never a plain directory.
+fn is_launchable(p: &Path) -> bool {
+    p.is_file() || (p.is_dir() && p.extension().is_some_and(|x| x == "app"))
 }
 
 fn find_executable(root: &Path, depth: usize) -> Option<PathBuf> {
@@ -364,6 +423,17 @@ mod tests {
         assert!(launch.exists());
         let leftovers: Vec<_> = fs::read_dir(dir.parent().unwrap()).unwrap().filter_map(|e| e.ok()).collect();
         assert_eq!(leftovers.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn launch_name_never_resolves_to_a_folder_of_the_same_name() {
+        let root = std::env::temp_dir().join(format!("cyw-test-dirname-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("tool")).unwrap();
+        fs::write(root.join("tool").join("tool"), b"bin").unwrap();
+        assert!(!is_launchable(&root.join("tool")));
+        assert_eq!(find_named(&root, "tool", 5), Some(root.join("tool").join("tool")));
         let _ = fs::remove_dir_all(&root);
     }
 }

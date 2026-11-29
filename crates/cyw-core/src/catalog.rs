@@ -45,6 +45,17 @@ pub struct Product {
     /// Official (bundled catalog) or CE (built from the verified community index). Never from the UI mode.
     #[serde(default)]
     pub source: crate::source::Source,
+    /// Where the software keeps its user data, if CYW can redirect it (per-channel isolation, data guard).
+    #[serde(default)]
+    pub data: Option<DataSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataSpec {
+    /// Environment variable the software reads for its data directory (e.g. `PIKARA_STUDIO_DATA`). CYW sets it
+    /// when a version must use a separate data directory (beta / alpha / nightly, or an isolated profile).
+    pub env: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -83,7 +94,16 @@ pub struct AssetRule {
 }
 
 pub fn load() -> Vec<Product> {
-    let c: Vec<Product> = serde_json::from_str(include_str!("../catalog/products.json")).expect("bundled catalog/products.json must be valid");
+    #[allow(unused_mut)]
+    let mut c: Vec<Product> = serde_json::from_str(include_str!("../catalog/products.json")).expect("bundled catalog/products.json must be valid");
+    // Debug builds only (compiled out of release builds): integration tests add throwaway products whose
+    // releases come from a local folder (`PIKARA_CYW_TEST_RELEASES`), so multi-version install / switch /
+    // rollback / launch can be tested end to end on every OS without publishing anything.
+    #[cfg(debug_assertions)]
+    if let Some(p) = std::env::var_os("PIKARA_CYW_TEST_CATALOG").filter(|p| !p.is_empty()) {
+        let extra: Vec<Product> = serde_json::from_slice(&std::fs::read(&p).expect("PIKARA_CYW_TEST_CATALOG unreadable")).expect("PIKARA_CYW_TEST_CATALOG invalid");
+        c.extend(extra);
+    }
     official_only(c).expect("bundled catalog must contain official products only")
 }
 

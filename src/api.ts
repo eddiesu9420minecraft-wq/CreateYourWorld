@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type Channel = "stable" | "beta" | "alpha";
+export type Channel = "stable" | "beta" | "alpha" | "nightly";
 export type InstallKind = "portable" | "nsis" | "dmg" | "app-tar" | "app-image" | "archive";
 export type CheckStatus = "passed" | "failed" | "not-available" | "not-configured";
 
@@ -20,8 +20,31 @@ export interface ReleaseView {
 export interface InstalledVersion {
   tag: string; dir: string; launch: string; kind: InstallKind; assetName: string; size: number;
   verification: VerifyReport; installedAt: number;
+  channel: Channel | null; publishedAt: string | null; notes: string | null; keep: boolean; dataCompat: string | null;
 }
-export interface InstalledApp { productId: string; current: string; versions: InstalledVersion[]; source: Source }
+/** `current` is the default launch version (historical name). */
+export interface InstalledApp { productId: string; current: string; defaultPinned: boolean; versions: InstalledVersion[]; source: Source }
+
+/** signed = SHA-256 + signature · checksum = SHA-256 only (no key configured) · unverified · failed · not-installed */
+export type VerifySummary = "signed" | "checksum" | "unverified" | "failed" | "not-installed";
+
+export interface VersionView {
+  tag: string; name: string; channel: Channel; publishedAt: string | null; notes: string; htmlUrl: string | null;
+  asset: SelectedAsset | null; size: number; installed: boolean; isDefault: boolean; installedAt: number | null;
+  keptOnPurpose: boolean; running: boolean; dir: string | null; verification: VerifyReport | null; verify: VerifySummary;
+  dataCompat: string; dataProfile: string | null; dataProblem: string | null; sharedBytes: number; releaseMissing: boolean;
+}
+export type OnMismatch = "refuse" | "isolate";
+export interface DataPolicy { shareWithStable: boolean; onMismatch: OnMismatch }
+export interface DataProfileView { profile: string; dir: string | null; highest: string; lastVersion: string; lastUsed: number }
+export interface SharedStats { blobs: number; bytes: number; saved: number; modelsDir: string; runtimesDir: string }
+export interface ProductVersions {
+  product: ProductView; default: string | null; defaultPinned: boolean; versions: VersionView[];
+  policy: DataPolicy; profiles: DataProfileView[]; shared: SharedStats;
+}
+export interface DataPlan { profile: string; dir: string | null; env: string | null; compat: string; separable: boolean; notes: string[] }
+export interface Started { kind: "detached" | "exited"; pid?: number; code?: number; program: string; version: string; channel: Channel; data: DataPlan }
+export interface VersionRemoved { product: string; removed: string; newDefault: string | null; productRemoved: boolean }
 
 export type ProductStatus = "available" | "in-development" | "no-platform-build" | "offline";
 
@@ -37,6 +60,8 @@ export interface ProductView {
   cli: string | null; onPath: boolean; pathProblem: string | null;
   /** Official (Pikara) or CE community software — fixed per package, never derived from the mode. */
   origin: Source; ce: CeMeta | null;
+  /** Default launch version, number of installed versions, whether prerelease data can be separated. */
+  defaultVersion: string | null; installedCount: number; dataSeparable: boolean;
 }
 
 export type JobState = "queued" | "downloading" | "paused" | "verifying" | "installing" | "completed" | "failed" | "canceled";
@@ -103,6 +128,13 @@ export const api = {
   onSettings: (cb: (s: Settings) => void): Promise<UnlistenFn> => listen<Settings>("settings://changed", (e) => cb(e.payload)),
   install: (productId: string, tag?: string) => invoke<InstallOutcome>("install_app", { productId, tag: tag ?? null }),
   launch: (productId: string) => invoke<void>("launch_app", { productId }),
+  versions: (productId: string, force = false) => invoke<ProductVersions>("get_versions", { productId, force }),
+  installVersion: (productId: string, tag: string, makeDefault: boolean) => invoke<InstallOutcome>("install_version", { productId, tag, makeDefault }),
+  setDefaultVersion: (productId: string, tag: string, pin: boolean) => invoke<string>("set_default_version", { productId, tag, pin }),
+  uninstallVersion: (productId: string, tag: string) => invoke<VersionRemoved>("uninstall_version", { productId, tag }),
+  launchVersion: (productId: string, tag: string, isolated = false) => invoke<Started>("launch_version", { productId, tag, isolated }),
+  setDataPolicy: (productId: string, policy: DataPolicy) => invoke<void>("set_data_policy", { productId, policy }),
+  openVersionFolder: (productId: string, tag: string) => invoke<void>("open_version_folder", { productId, tag }),
   setOnPath: (productId: string, enabled: boolean) => invoke<string | null>("set_on_path", { productId, enabled }),
   uninstall: (productId: string) => invoke<void>("uninstall_app", { productId }),
   rollback: (productId: string) => invoke<string>("rollback_app", { productId }),
@@ -149,7 +181,7 @@ export function errText(e: unknown): string {
   return typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);
 }
 
-export const CHANNEL_LABEL: Record<Channel, string> = { stable: "Stable 穩定版", beta: "Beta 測試版", alpha: "Alpha 搶先版" };
+export const CHANNEL_LABEL: Record<Channel, string> = { stable: "Stable 穩定版", beta: "Beta 測試版", alpha: "Alpha 搶先版", nightly: "Nightly 每日建置" };
 export const OS_LABEL: Record<string, string> = { windows: "Windows", macos: "macOS", linux: "Linux" };
 export const ARCH_LABEL: Record<string, string> = { x86_64: "x64", aarch64: "ARM64" };
 
