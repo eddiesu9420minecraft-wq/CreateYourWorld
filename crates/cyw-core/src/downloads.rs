@@ -141,9 +141,11 @@ impl DownloadManager {
         let p: Persisted = load_json(&self.store);
         let mut slots = self.slots.lock().unwrap();
         let mut resumable = 0;
+        let mut dropped = false;
         for mut info in p.jobs {
             // CYW 0.1.x kept its own update in this queue; it now has its own store and is never restored here
             if info.purpose == "self-update" {
+                dropped = true;
                 continue;
             }
             info.product_id = crate::ids::canonical_id(catalog, &info.product_id);
@@ -158,6 +160,10 @@ impl DownloadManager {
         }
         let max_id = slots.iter().map(|s| s.info.id).max().unwrap_or(0);
         self.next_id.store(p.next_id.max(max_id + 1), Ordering::SeqCst);
+        if dropped {
+            // rewrite the product queue once so the old self-update record is gone from it for good
+            self.persist_locked(&slots);
+        }
         resumable
     }
 
@@ -742,4 +748,28 @@ pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManage
         emit_to(app, topic, &i);
     }
     Ok(part)
+}
+
+#[cfg(test)]
+mod restore_tests {
+    #[test]
+    fn a_0_1_x_self_update_job_is_removed_from_the_product_queue_file() {
+        let dir = std::env::temp_dir().join(format!("cyw-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("downloads.json");
+        let job = |id: u64, purpose: &str| serde_json::json!({"id": id, "productId": "create-your-world", "productName": "CYW", "tag": "0.2.0-alpha", "purpose": purpose,
+            "asset": {"name": "x", "size": 1, "url": "https://github.com/x", "digest": null, "kind": "nsis", "launch": null},
+            "sumsUrl": null, "sigUrl": null, "state": "completed", "downloaded": 1, "total": 1, "speed": 0, "resumedFrom": 0, "error": null,
+            "verification": null, "createdAt": 1, "finishedAt": 1});
+        let mut product = job(2, "install");
+        product["productId"] = "runX".into();
+        std::fs::write(&f, serde_json::to_vec(&serde_json::json!({"next_id": 3, "jobs": [job(1, "self-update"), product]})).unwrap()).unwrap();
+        let m = super::DownloadManager::new(f.clone());
+        m.restore(&crate::catalog::load());
+        assert_eq!(m.list().len(), 1);
+        let on_disk = std::fs::read_to_string(&f).unwrap();
+        assert!(!on_disk.contains("self-update") && on_disk.contains("runX"), "{on_disk}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
