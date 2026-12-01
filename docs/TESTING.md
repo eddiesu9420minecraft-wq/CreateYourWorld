@@ -477,3 +477,69 @@ cyw run PikaraScienceStudio -- --cli build-info
   - 被竄改的 v0.4.1-alpha 會被拒絕（結束碼 4）；
   - alpha 版使用獨立的 `alpha` 資料設定檔；
   - v0.3.4 仍保留。
+
+## 2026-11-29～12-01 · v0.2.0-alpha 發布候選版（RC）
+
+分支 `release/v0.2.0-alpha`，PR CreateYourWorld#3。最終的程式版本是 `b75c268`，之後的 commit 只改文件。
+
+### 自動化測試
+- 本機 Windows 11 x64：
+  - cyw-core 99＋4 項通過。
+  - cyw-cli 6＋14＋6 項通過（另有 1 項 GUI 測試資料準備，預設略過）。
+  - src-tauri 2 項通過；前端 `tsc` 與 `vite build` 通過。
+  - 開啟網路測試（`CYW_NET_TESTS=1`）時：
+    - 真實 GitHub 的 runX 下載、執行與移除通過。
+    - Pikara Science Studio v0.3.3／v0.3.4／v0.2.1-alpha 並存安裝、指定版本啟動（`--cli build-info` 回報正確版本）、`use`、`rollback` 通過。
+- Mac mini M2 實機（macOS 27，arm64）：
+  - cyw-core 94＋4 項通過；cyw-cli 6＋14 項通過（含真實 runX 網路測試）；多版本端到端 4 項通過。
+  - 實機找到兩個問題：
+    - 產品錯誤（已修正）：封存檔內資料夾與程式同名時，CYW 誤把資料夾當成程式啟動。
+    - 測試程式錯誤（已修正）：測試路徑含空白。
+- CI（`ci`，b75c268）：Windows、macOS 15 arm64、macOS 15 Intel、Ubuntu 22.04 全部通過。
+- GUI（Windows，CDP，隔離資料夾，看不見的桌面）：版本管理頁 28／28 通過。
+
+### RC 安裝包（`rc` 工作流程，run 46541197784）
+- 三個平台都建置成功：Windows NSIS、macOS arm64 的 .app.tar.gz 與 .dmg、macOS x64 的 .app.tar.gz 與 .dmg。
+- 每個 app 與 `cyw` 執行檔：
+  - 都回報 `0.2.0-alpha`；
+  - 都不含任何測試掛勾字串；
+  - CI 沒有產生任何簽章。
+- SHA-256 列在 `docs/release/v0.2.0-alpha.md`。
+
+### 從 v0.1.3-alpha 升級（`upgrade-windows`，CI 的一次性 Windows 虛擬機）：21／21 通過
+- **舊版本**：v0.1.3-alpha 原始碼（tag）加上 `tools/test/upgrade/v0.1.3-alpha-test-feed.patch`，以 NSIS 實際安裝到隔離的資料夾。
+  - 這個修補只讓它改從本機的更新來源讀取 `update.json`，並改用一次性的測試金鑰。
+  - 原因：正式發布的 v0.1.3 只信任公開的更新來源與內建的 Pikara 金鑰，無法指向本機的測試來源。
+- **A．失敗時還原**：測試來源提供「0.2.0-alpha」，但安裝包其實是 0.1.3。
+  - 0.1.3 在自動模式下偵測到更新並下載；GitHub digest 與簽章都驗證通過。
+  - 關閉視窗時，只有一個 helper 執行安裝；它發現新程式回報的版本不對，於是還原舊版。
+  - 安裝的版本仍是 0.1.3-alpha，並且能正常啟動。
+- **B．實際升級**：測試來源提供 RC，安裝包就是上表的 `0c98e10d…`。
+  - 0.1.3 自動偵測、下載，SHA-256 與簽章都驗證通過。
+  - 關閉視窗時只有一個 helper 執行，紀錄為 `update applied`，安裝的版本變成 **0.2.0-alpha**。
+  - 隨附的 `cyw` 回報 0.2.0-alpha。
+  - 0.1.3 留下的 `installed.json` 在原地遷移為 schema 2：資料夾沒有搬動，預設版本與設定都保留。
+  - `cyw versions CreateYourWorld` 被拒絕，並提示改用 `cyw self`。
+  - 0.2.0 的視窗可以啟動並持續執行。
+  - 舊的自身更新紀錄已從產品下載佇列（`downloads.json`）移除。
+- **C．回復**：在 0.2.0 上重新安裝 0.1.3-alpha。
+  - 版本回到 0.1.3-alpha，程式能啟動。
+  - 0.1.3 正確讀取 0.2.0 格式的 `installed.json` 並改寫（刪掉程式已不存在的紀錄，其餘保留）。
+  - 已知：0.1.3 改寫後，0.2.0 新增的欄位（固定預設版本、特意安裝的標記）會消失；再次升級後會依版本號重新推算。
+- 證據：工作流程的成品 `upgrade-windows-evidence`，內含 report.json、helper 紀錄與各階段的狀態檔。
+
+### 升級測試找到並已修正的問題
+- **兩個 helper 同時執行**：
+  - 情況：兩個 CYW 程序都暫存了更新時，兩個 helper 會同時把安裝程式安裝到同一個資料夾，造成執行檔損壞。
+  - 0.2.0 的修正：helper 會先取得互斥鎖 `.apply.lock`，第二個 helper 不做任何變更就結束；每次啟動 helper 都使用自己的計畫檔。
+- **失敗的更新在每次結束時重試**：
+  - 情況：還原後重新啟動的 App 在自動模式下，會再次暫存同一個版本，並在每次關閉時重新套用。
+  - 0.2.0 的修正：記錄失敗的版本，自動模式不再重試它；仍可手動更新，更新的版本也會照常提供。
+- **0.1.3 本身無法修正（已發布）**：同時開兩個 CYW 視窗、或遇到有問題的更新時，可能出現上面兩種情況。0.2.0 之後的更新都由 0.2.0 的 helper 執行，不會再發生。
+- **CI 的 macOS 建置偶爾失敗**：DMG 卸載失敗（`hdiutil: Resource busy`），與程式碼無關。`rc.yml` 與 `release.yml` 的建置步驟改為最多重試 3 次。
+
+### 未測試
+- macOS 的自身更新（.app.tar.gz 的升級流程）：沒有做端到端測試，只建置了安裝包。
+- Linux：不支援自身更新。
+- 正式金鑰的簽章流程：需要擁有者的離線金鑰；步驟見 `docs/release/v0.2.0-alpha.md`。
+- 正式發布的 v0.1.3 執行檔，透過公開的更新來源升級：只能在正式發布後驗證。
