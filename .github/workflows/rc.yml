@@ -84,18 +84,21 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with: { workspaces: "old/src-tauri", key: "v013-test-feed" }
-      - run: npm ci
-      - uses: actions/download-artifact@v4
-        with: { name: rc-windows-x64, path: rc }
-      - name: Build v0.1.3-alpha (tag) with the test-feed patch only
+      - name: Check out v0.1.3-alpha (tag) and apply the test-feed patch only
         shell: bash
         run: |
           git worktree add old v0.1.3-alpha
           git -C old apply ../tools/test/upgrade/v0.1.3-alpha-test-feed.patch
           git -C old diff --stat
-          cd old && npm ci && npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      # after the worktree exists: a restored cache would otherwise create old/ first and `worktree add` fails
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "old/src-tauri", key: "v013-test-feed" }
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with: { name: rc-windows-x64, path: rc }
+      - name: Build the v0.1.3-alpha test installer
+        shell: bash
+        run: cd old && npm ci && npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - name: Upgrade 0.1.3-alpha → RC (auto update), restore on failure, rollback by reinstall
         shell: pwsh
         run: |
