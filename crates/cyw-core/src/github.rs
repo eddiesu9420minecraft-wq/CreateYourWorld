@@ -172,7 +172,8 @@ impl GithubClient {
         self.mem.lock().unwrap().clear();
         let dir = self.cache_dir.join("github");
         if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
+            // cache:// is safe to clear; the guard keeps any vault:// data out of reach even so
+            crate::vault::remove_dir_all(&dir).map_err(|e| std::io::Error::other(e.to_string()))?;
         }
         Ok(())
     }

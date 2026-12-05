@@ -575,6 +575,7 @@ dependencies = [
  "keyring",
  "minisign-verify",
  "pikara-secure",
+ "pikara-vfs",
  "regex",
  "reqwest",
  "semver",
@@ -1557,6 +1558,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "pikara-vfs"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

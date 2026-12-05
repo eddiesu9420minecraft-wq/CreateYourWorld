@@ -339,12 +339,12 @@ pub async fn install_step(core: &Core, software: &str, step: &Step) -> anyhow::R
         }
         std::fs::create_dir_all(dl.parent().unwrap())?;
         std::fs::write(&dl, &bytes)?;
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = crate::vault::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)?;
         let name = step.url.rsplit('/').next().unwrap_or("plugin.zip").to_string();
         crate::archive::extract_any(&dl, &name, &staging)?;
         if dest.exists() {
-            std::fs::remove_dir_all(&dest)?;
+            crate::vault::remove_dir_all(&dest)?;
         }
         std::fs::rename(&staging, &dest)?;
         Ok(())
@@ -352,7 +352,7 @@ pub async fn install_step(core: &Core, software: &str, step: &Step) -> anyhow::R
     .await;
     let _ = std::fs::remove_file(&dl);
     if res.is_err() {
-        let _ = std::fs::remove_dir_all(&staging); // previous versions are untouched
+        let _ = crate::vault::remove_dir_all(&staging); // previous versions are untouched
     }
     res
 }
@@ -390,7 +390,7 @@ pub fn remove(core: &Core, software: &str, id: &str, index: Option<&Index>) -> a
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(plugin_root(core, software).join(&key));
+        let _ = crate::vault::remove_dir_all(&plugin_root(core, software).join(&key));
         m.remove(&key);
         Ok(key)
     })

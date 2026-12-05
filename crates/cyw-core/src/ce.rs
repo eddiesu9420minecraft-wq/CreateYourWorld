@@ -262,6 +262,7 @@ impl CeIndex {
             plugin_index: None,
             source: Source::Ce,
             data: None,
+            vault: None,
         })
     }
 

@@ -142,7 +142,7 @@ pub fn install(apps_root: &Path, product_id: &str, tag: &str, asset: &SelectedAs
 
     let staging = pdir.join(format!(".staging-{}-{}", sanitize_component(tag), now_secs()));
     if staging.exists() {
-        fs::remove_dir_all(&staging)?;
+        crate::vault::remove_dir_all(&staging)?;
     }
     fs::create_dir_all(&staging)?;
     let result = (|| -> anyhow::Result<PathBuf> {
@@ -153,7 +153,7 @@ pub fn install(apps_root: &Path, product_id: &str, tag: &str, asset: &SelectedAs
     match result {
         Ok(launch) => Ok((final_dir, launch)),
         Err(e) => {
-            let _ = fs::remove_dir_all(&staging);
+            let _ = crate::vault::remove_dir_all(&staging);
             Err(e)
         }
     }
@@ -199,6 +199,8 @@ fn rel(root: &Path, p: &Path) -> PathBuf {
 /// Atomically move `staging` into `final_dir`, keeping the old content until the swap succeeded.
 fn commit_dir(staging: &Path, final_dir: &Path) -> anyhow::Result<()> {
     if final_dir.exists() {
+        // Replacing a folder that is or holds vault:// data would move it aside and delete it: refuse.
+        crate::vault::guard().check(final_dir).map_err(|e| anyhow!("{e}"))?;
         let backup = final_dir.with_file_name(format!(
             ".replaced-{}-{}",
             final_dir.file_name().unwrap_or_default().to_string_lossy(),
@@ -209,7 +211,7 @@ fn commit_dir(staging: &Path, final_dir: &Path) -> anyhow::Result<()> {
             let _ = fs::rename(&backup, final_dir);
             return Err(e).context("無法完成安裝");
         }
-        let _ = fs::remove_dir_all(&backup);
+        let _ = crate::vault::remove_dir_all(&backup);
     } else {
         fs::rename(staging, final_dir).context("無法完成安裝")?;
     }
@@ -377,7 +379,9 @@ pub fn uninstall_dir(dir: &Path, kind: InstallKind) -> anyhow::Result<()> {
     }
     let _ = kind;
     if dir.exists() {
-        fs::remove_dir_all(dir).with_context(|| format!("無法刪除 {}（程式可能仍在執行）", dir.display()))?;
+        // vault:// data is never deleted: a version folder that is or holds a vault root is refused (and kept).
+        crate::vault::guard().check(dir).map_err(|e| anyhow!("{e}"))?;
+        crate::vault::remove_dir_all(dir).with_context(|| format!("無法刪除 {}（程式可能仍在執行）", dir.display()))?;
     }
     Ok(())
 }

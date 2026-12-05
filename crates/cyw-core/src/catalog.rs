@@ -48,6 +48,26 @@ pub struct Product {
     /// Where the software keeps its user data, if CYW can redirect it (per-channel isolation, data guard).
     #[serde(default)]
     pub data: Option<DataSpec>,
+    /// The software's `vault://` root (persistent data, Pikara storage spec). CYW never deletes it: not on update,
+    /// not on uninstall, not in cleanup. Absent means the default: a folder named like the product id.
+    #[serde(default)]
+    pub vault: Option<VaultSpec>,
+}
+
+/// Where a product keeps its `vault://` data (see `docs/dev-spec/STORAGE_URIS.md`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultSpec {
+    /// Folder name under the OS data folder (`%APPDATA%`, `~/Library/Application Support`, `~/.local/share`).
+    /// Default: the product id. The software's `storage.json` pointer there, if any, names a moved root.
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// Environment variable that replaces the vault root outright, if the software reads one.
+    #[serde(default)]
+    pub env: Option<String>,
+    /// Further absolute folders (`~/` allowed) that hold the software's persistent data.
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

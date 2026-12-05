@@ -70,6 +70,9 @@ impl Core {
         let ua = concat!("CreateYourWorld/", env!("CARGO_PKG_VERSION")).to_string();
         let http = net::secure_client(resolver.clone(), ClientOptions { allowed_hosts: net::GITHUB_HOSTS, user_agent: ua.clone(), timeout: None })?;
         let api_http = net::secure_client(resolver.clone(), ClientOptions { allowed_hosts: net::GITHUB_HOSTS, user_agent: ua, timeout: Some(Duration::from_secs(20)) })?;
+        let catalog = crate::catalog::load();
+        // Every deletion CYW makes (update, uninstall, cleanup) goes through this guard: vault:// data is never touched.
+        crate::vault::install(crate::vault::guard_for(&paths, &catalog));
         Ok(Self {
             github: GithubClient::new(api_http.clone(), paths.cache.clone()),
             api_http,
@@ -81,7 +84,7 @@ impl Core {
                 None => paths.data.join("self-update").join("jobs.json"),
             }),
             jobs: DownloadManager::new(jobs_file.unwrap_or_else(|| paths.jobs_file())),
-            catalog: crate::catalog::load(),
+            catalog,
             platform: Platform::detect(),
             settings: RwLock::new(Settings::default()),
             installed: Mutex::new(InstalledDb::default()),
@@ -516,7 +519,8 @@ pub fn uninstall(core: &Core, product_id: &str) -> anyhow::Result<()> {
         for name in std::iter::once(&id).chain(legacy.iter()) {
             let pdir = install::product_dir(&core.paths.apps, name);
             if pdir.exists() {
-                let _ = std::fs::remove_dir_all(&pdir);
+                // refused (and kept) if a vault:// root is inside it
+                let _ = crate::vault::remove_dir_all(&pdir);
             }
         }
         db.apps.remove(&id);
@@ -672,7 +676,7 @@ fn verify_installed_db(core: &Core, db: &mut InstalledDb) -> usize {
             for e in rd.filter_map(|e| e.ok()) {
                 let n = e.file_name().to_string_lossy().to_string();
                 if n.starts_with(".staging-") || n.starts_with(".replaced-") {
-                    let _ = std::fs::remove_dir_all(e.path());
+                    let _ = crate::vault::remove_dir_all(&e.path());
                 }
             }
         }
@@ -972,6 +976,36 @@ mod version_tests {
         let mut app = InstalledApp { product_id: "X".into(), current: "v1.0.0".into(), default_pinned: true, versions: vec![v("v1.0.0", false), v("v1.1.0", false), v("v1.2.0", false)], ..Default::default() };
         prune_versions(&paths, &mut app, 0, Channel::Stable, "v1.2.0");
         assert!(app.version("v1.0.0").is_some() && app.version("v1.2.0").is_some());
+    }
+
+    #[test]
+    fn pruning_after_an_update_never_deletes_vault_data() {
+        let root = std::env::temp_dir().join(format!("cyw-prune-vault-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::for_test(&root);
+        let mk = |tag: &str| {
+            let mut x = v(tag, false);
+            x.dir = root.join("apps").join("X").join(tag);
+            std::fs::create_dir_all(&x.dir).unwrap();
+            std::fs::write(x.dir.join("app.exe"), b"program").unwrap();
+            x
+        };
+        let (old, mid, new) = (mk("v1.0.0"), mk("v1.1.0"), mk("v1.2.0"));
+        // A portable app kept its database next to the program in v1.0.0, and declared it as its vault.
+        let vault = old.dir.join("userdata");
+        std::fs::create_dir_all(&vault).unwrap();
+        std::fs::write(vault.join("app.db"), b"chat history").unwrap();
+        crate::vault::protect(&vault);
+        let mut app = InstalledApp { product_id: "X".into(), current: "v1.2.0".into(), versions: vec![old.clone(), mid.clone(), new.clone()], ..Default::default() };
+        let removed = prune_versions(&paths, &mut app, 0, Channel::Stable, "v1.2.0");
+        assert_eq!(removed, vec!["v1.1.0".to_string()], "the version without a vault is pruned, the one holding a vault is kept");
+        assert!(!mid.dir.exists());
+        assert_eq!(std::fs::read(vault.join("app.db")).unwrap(), b"chat history");
+        assert!(app.version("v1.0.0").is_some(), "kept in the record too, so nothing points at a half-deleted folder");
+        // Uninstalling that version directly is refused as well.
+        assert!(install::uninstall_dir(&old.dir, old.kind).unwrap_err().to_string().contains(crate::vault::REFUSED));
+        assert_eq!(std::fs::read(vault.join("app.db")).unwrap(), b"chat history");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

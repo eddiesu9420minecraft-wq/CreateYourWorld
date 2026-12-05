@@ -621,3 +621,97 @@ fn test_feed_installs_and_updates_a_bundled_product_to_its_rc() {
     assert_eq!(li["installed"][0]["versions"], serde_json::json!(["v0.3.4", "v0.4.0-alpha"]), "the stable version is kept");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Declares `vault` for the test product in the feed catalog (the catalog is read on every `cyw` run).
+fn set_vault(e: &Env, paths: &[&Path]) {
+    let mut cat: serde_json::Value = serde_json::from_slice(&std::fs::read(&e.catalog).unwrap()).unwrap();
+    let ps: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    // `dir` names a folder that cannot exist, so the default location never points at real user data.
+    cat[0]["vault"] = serde_json::json!({ "dir": format!("CywTestApp-vault-test-{}", std::process::id()), "paths": ps });
+    std::fs::write(&e.catalog, serde_json::to_vec_pretty(&cat).unwrap()).unwrap();
+}
+
+fn tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push((p.strip_prefix(dir).unwrap().to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"), std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// vault:// (Pikara storage spec): the updater and uninstall never delete persistent data,
+/// even in the worst case of a vault inside an install folder.
+#[test]
+fn vault_data_survives_update_prune_and_uninstall() {
+    let e = Env::new("vault", &[("v1.0.0", false, "One.", false), ("v2.0.0", false, "Two.", false)]);
+    // Prune everything an update replaces (no previous versions kept).
+    std::fs::create_dir_all(&e.data).unwrap();
+    std::fs::write(e.data.join("settings.json"), br#"{"keepPreviousVersions":0}"#).unwrap();
+    // Only v1.0.0 is published at first.
+    let rel = e.releases.join("pikara-test__CywTestApp.json");
+    let all: serde_json::Value = serde_json::from_slice(&std::fs::read(&rel).unwrap()).unwrap();
+    let only_v1: Vec<_> = all.as_array().unwrap().iter().filter(|r| r["tag_name"] == "v1.0.0").cloned().collect();
+    std::fs::write(&rel, serde_json::to_vec(&only_v1).unwrap()).unwrap();
+    let a = e.ok(&["install", PRODUCT]);
+    assert_eq!(a["default"], "v1.0.0", "{a}");
+    let v1 = e.data.join("apps").join(PRODUCT).join("v1.0.0");
+    assert!(v1.is_dir(), "{}", v1.display());
+
+    // A normal vault (models, chats, AutoTune results) and a vault inside the v1 install folder.
+    let outside = e.root.join("vault-outside");
+    std::fs::create_dir_all(outside.join("models/org__m")).unwrap();
+    std::fs::write(outside.join("models/org__m/m.gguf"), vec![3u8; 4096]).unwrap();
+    std::fs::write(outside.join("app.db"), b"chat history").unwrap();
+    std::fs::create_dir_all(outside.join("benchmarks")).unwrap();
+    std::fs::write(outside.join("benchmarks/autotune-1.json"), br#"{"best":0}"#).unwrap();
+    let inside = v1.join("userdata");
+    std::fs::create_dir_all(&inside).unwrap();
+    std::fs::write(inside.join("app.db"), b"portable chat history").unwrap();
+    set_vault(&e, &[&outside, &inside]);
+    let before_out = tree(&outside);
+    let before_in = tree(&inside);
+
+    // Update to v2.0.0 (keepPreviousVersions 0): the vault inside v1's folder must survive.
+    std::fs::write(&rel, serde_json::to_vec(&all).unwrap()).unwrap();
+    let u = e.run(&["--json", "update", PRODUCT]);
+    assert!(u.status.success(), "{}\n{}", s(&u.stdout), s(&u.stderr));
+    let inst = e.installed();
+    assert_eq!(inst["current"], "v2.0.0", "{inst}");
+    // The update installs alongside; the version folder holding the vault is untouched. (Pruning after a GUI
+    // update is covered by cyw-core `pruning_after_an_update_never_deletes_vault_data`.)
+    assert_eq!(inst["versions"], serde_json::json!(["v2.0.0", "v1.0.0"]), "{inst}");
+    assert_eq!(tree(&inside), before_in, "vault inside the old version's folder survived the update");
+    assert!(v1.join(EXE).exists() || v1.join("cywfix").join(EXE).exists() || v1.is_dir(), "the folder holding a vault is kept");
+
+    // Uninstalling that version is refused, nothing in it is deleted.
+    let o = e.run(&["--json", "uninstall", &format!("{PRODUCT}@v1.0.0"), "--yes"]);
+    assert!(!o.status.success(), "removing a version folder that holds vault data must fail: {}", s(&o.stdout));
+    assert!(format!("{}{}", s(&o.stdout), s(&o.stderr)).contains("vault"), "the error says why: {}{}", s(&o.stdout), s(&o.stderr));
+    assert_eq!(tree(&inside), before_in);
+
+    // Whole-product uninstall: the vault inside is still refused; everything else goes.
+    let o = e.run(&["--json", "uninstall", PRODUCT, "--yes"]);
+    assert!(!o.status.success(), "{}", s(&o.stdout));
+    assert_eq!(tree(&inside), before_in);
+    assert_eq!(tree(&outside), before_out);
+
+    // Once the vault is no longer inside the install folder, uninstall completes and keeps the vault by default.
+    let moved = e.root.join("vault-moved");
+    std::fs::rename(&inside, &moved).unwrap();
+    set_vault(&e, &[&outside, &moved]);
+    let o = e.run(&["--json", "uninstall", PRODUCT, "--yes"]);
+    assert!(o.status.success(), "{}\n{}", s(&o.stdout), s(&o.stderr));
+    assert!(!e.data.join("apps").join(PRODUCT).exists(), "program files removed");
+    assert_eq!(tree(&outside), before_out, "models, chat history and AutoTune results kept");
+    assert_eq!(tree(&moved), before_in);
+}
+

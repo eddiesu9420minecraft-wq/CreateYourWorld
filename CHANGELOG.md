@@ -2,6 +2,22 @@
 
 All notable changes to Create Your World. Versions follow SemVer; `-alpha` builds are pre-releases.
 
+## [Unreleased] — storage URIs (`vault://`)
+
+### Added
+- **Pikara storage URI spec** (`docs/dev-spec/STORAGE_URIS.md`): `res://` (program resources, replaced on update), `vault://` (persistent data, never deleted or overwritten on update), `cache://` (safe to clear), `temp://`. `vault://` means persistent, **not encrypted**.
+- **`crates/pikara-vfs`** (MIT): one shared resolver for every Pikara program. Per-product roots on Windows, macOS and Linux, a user-chosen vault location (`storage.json`; rename or verified copy, with rollback), path traversal / symlink / junction checks, legacy aliases (`ssd://` = `vault://`), migration with backup and rollback, and a `DeleteGuard`.
+- Catalog field `vault` (`dir`, `env`, `paths`) for a product's persistent data. If absent, the product id is used.
+
+### Changed
+- Every deletion Create Your World makes now goes through the vault guard. A target that is, is inside, or contains a `vault://` root is refused and nothing is deleted. This covers installing over a version folder, removing staging folders and old backups, pruning old versions after an update, uninstalling a version or a product, removing plugins, self-update clean-up and clearing the API cache.
+- Uninstall keeps `vault://` data by default. CYW has no option that deletes it.
+
+### Tests
+- `cyw-core`: pruning after an update keeps a version folder that holds a vault. Uninstalling that folder is refused. Clearing the cache cannot reach a vault. Vault roots cover every catalog product and the data profiles.
+- `cyw-cli` (real binary, isolated `PIKARA_CYW_DATA_DIR`): models, chat history and AutoTune results survive an update and an uninstall, including a vault inside an install folder.
+- `pikara-vfs`: 18 tests (old and new names resolve identically, traversal, junction/symlink, move rollback, guard, migration rollback).
+
 ## [0.2.0-alpha] — release candidate (not yet released)
 
 Everything since v0.1.3-alpha.
