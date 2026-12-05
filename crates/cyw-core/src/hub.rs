@@ -8,7 +8,6 @@ use crate::paths::Paths;
 use crate::platform::{select_asset, Platform, SelectedAsset};
 use crate::runtime::HardwareReport;
 use crate::settings::Settings;
-use crate::util::save_json;
 use anyhow::{anyhow, bail};
 use pikara_secure::doh::DohResolver;
 use pikara_secure::net::{self, ClientOptions};
@@ -137,26 +136,46 @@ impl Core {
             return false;
         }
         *last = m;
-        let s: Settings = crate::util::load_json(&self.paths.settings_file());
+        let (mut s, _) = crate::statefile::load_settings(&self.paths.settings_file());
+        crate::ids::migrate_settings(&mut s, &self.catalog);
         *self.settings.write().unwrap() = s.clamp();
         true
     }
 
-    /// Load installed.json and settings.json from disk (migrating legacy identifiers, persisted under the
-    /// cross-process lock), then sync PATH copies. Call once at startup.
+    /// Load installed.json and settings.json from disk (migrating legacy identifiers and the multi-version fields
+    /// under the cross-process lock), then sync PATH copies. Call once at startup.
+    ///
+    /// When the migration changes a file on disk, the originals are backed up to `backups/` first and both files
+    /// are replaced as one transaction (see `statefile::commit`); on failure nothing changes and CYW does not start.
+    /// The written form stays readable by CYW 0.1.x and keeps every entry (see `statefile`).
     pub fn load_state(&self) -> anyhow::Result<()> {
         let _g = crate::lock::state(&self.paths)?;
-        let mut s: Settings = crate::util::load_json(&self.paths.settings_file());
-        if crate::ids::migrate_settings(&mut s, &self.catalog) {
-            save_json(&self.paths.settings_file(), &s)?;
+        let (mut s, s_before) = crate::statefile::load_settings(&self.paths.settings_file());
+        crate::ids::migrate_settings(&mut s, &self.catalog);
+        let (mut db, db_before) = crate::statefile::load_installed(&self.paths.installed_file());
+        crate::ids::migrate_db(&mut db, &self.catalog);
+        let mut changes = vec![];
+        if let Some(before) = s_before {
+            let after = crate::statefile::to_bytes(&crate::statefile::settings_to_disk(&s, &self.catalog));
+            if after != before {
+                changes.push(crate::statefile::Change { path: self.paths.settings_file(), before: Some(before), after });
+            }
+        }
+        if let Some(before) = db_before {
+            let after = crate::statefile::to_bytes(&crate::statefile::installed_to_disk(&db, &self.catalog));
+            if after != before {
+                changes.push(crate::statefile::Change { path: self.paths.installed_file(), before: Some(before), after });
+            }
+        }
+        if !changes.is_empty() {
+            let backups = crate::statefile::commit(&changes, &self.paths.data.join(crate::statefile::BACKUP_DIR))?;
+            for b in backups {
+                eprintln!("[cyw] data format updated; previous file backed up to {}", b.display());
+            }
         }
         *self.settings.write().unwrap() = s.clamp();
         *self.settings_mtime.lock().unwrap() = mtime(&self.paths.settings_file());
         crate::ce::load_cached(self);
-        let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
-        if crate::ids::migrate_db(&mut db, &self.catalog) {
-            save_json(&self.paths.installed_file(), &db)?;
-        }
         let problems = crate::cli_path::sync(&self.paths, &self.catalog, &db);
         self.set_cli_problems(problems);
         *self.installed.lock().unwrap() = db;
@@ -171,7 +190,7 @@ impl Core {
         if *last == m {
             return;
         }
-        let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
+        let (mut db, _) = crate::statefile::load_installed(&self.paths.installed_file());
         crate::ids::migrate_db(&mut db, &self.catalog);
         *self.installed.lock().unwrap() = db;
         *last = m;
@@ -181,7 +200,7 @@ impl Core {
     /// change made meanwhile by another process is never lost. Also keeps PATH copies in sync.
     pub fn modify_installed<R>(&self, f: impl FnOnce(&mut InstalledDb) -> anyhow::Result<R>) -> anyhow::Result<R> {
         let _g = crate::lock::state(&self.paths)?;
-        let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
+        let (mut db, _) = crate::statefile::load_installed(&self.paths.installed_file());
         crate::ids::migrate_db(&mut db, &self.catalog);
         let r = f(&mut db)?;
         self.save_installed(&db)?;
@@ -193,11 +212,11 @@ impl Core {
     /// Read-modify-write settings.json under the cross-process lock.
     pub fn modify_settings<R>(&self, f: impl FnOnce(&mut Settings) -> R) -> anyhow::Result<R> {
         let _g = crate::lock::state(&self.paths)?;
-        let mut s: Settings = crate::util::load_json(&self.paths.settings_file());
+        let (mut s, _) = crate::statefile::load_settings(&self.paths.settings_file());
         crate::ids::migrate_settings(&mut s, &self.catalog);
         let r = f(&mut s);
         let s = s.clamp();
-        save_json(&self.paths.settings_file(), &s)?;
+        crate::statefile::save_settings(&self.paths.settings_file(), &s, &self.catalog)?;
         *self.settings.write().unwrap() = s;
         *self.settings_mtime.lock().unwrap() = mtime(&self.paths.settings_file());
         Ok(r)
@@ -213,7 +232,7 @@ impl Core {
 
     /// Write installed.json (caller holds the state lock) and sync PATH copies.
     fn save_installed(&self, db: &InstalledDb) -> anyhow::Result<()> {
-        save_json(&self.paths.installed_file(), db)?;
+        crate::statefile::save_installed(&self.paths.installed_file(), db, &self.catalog)?;
         // every install / update / switch / rollback / uninstall passes here: keep PATH copies current
         let problems = crate::cli_path::sync(&self.paths, &self.catalog, db);
         self.set_cli_problems(problems);
@@ -259,6 +278,10 @@ pub struct ProductView {
     pub tagline: String,
     pub description: String,
     pub glyph: Option<String>,
+    /// Official icon bundled with the GUI (`src/assets/products/<icon>.svg`).
+    pub icon: Option<String>,
+    /// Texts in other languages (the GUI picks one by the system language).
+    pub i18n: std::collections::BTreeMap<String, crate::catalog::LocalizedText>,
     pub repo: Option<String>,
     /// "available" | "in-development" | "no-platform-build" | "offline"
     pub status: &'static str,
@@ -341,6 +364,8 @@ pub async fn product_view(core: &SharedCore, p: &Product, force: bool) -> Produc
         tagline: p.tagline.clone(),
         description: p.description.clone(),
         glyph: p.glyph.clone(),
+        icon: p.icon.clone(),
+        i18n: p.i18n.clone(),
         repo: p.repo.clone(),
         status: "in-development",
         channel,
@@ -393,6 +418,12 @@ pub async fn product_view(core: &SharedCore, p: &Product, force: bool) -> Produc
         return view;
     }
     let Some(repo) = &p.repo else { return view };
+    if !supports_platform(p, &core.platform) {
+        // the catalog lists every platform the product is built for: this one is not among them, so it is never
+        // offered for installation (no network request needed to know)
+        view.status = "no-platform-build";
+        return view;
+    }
 
     let result = match core.github.releases(repo, force).await {
         Ok(r) => r,
@@ -407,6 +438,12 @@ pub async fn product_view(core: &SharedCore, p: &Product, force: bool) -> Produc
     view.source = Some(result.source);
     fill_releases(core, p, &mut view, result.releases);
     view
+}
+
+/// Products with explicit asset rules are installable only on the platforms those rules name (Rosetta may use
+/// x86_64 macOS builds); products without rules are judged per release by the heuristics.
+pub fn supports_platform(p: &Product, plat: &Platform) -> bool {
+    p.assets.is_empty() || p.assets.contains_key(&plat.key()) || (plat.rosetta && p.assets.contains_key(&format!("{}-x86_64", plat.os)))
 }
 
 fn fill_releases(core: &Core, p: &Product, view: &mut ProductView, list: Vec<GhRelease>) {
@@ -490,6 +527,17 @@ pub fn update_for(inst: &InstalledApp, latest: &ReleaseView) -> Option<ReleaseVi
 
 pub fn launch_current(core: &Core, product_id: &str) -> anyhow::Result<()> {
     launch_version(core, product_id, None).map(|_| ())
+}
+
+/// GUI "Open" of the default version, followed by the acceptance check where the product needs one (the app
+/// list is refreshed when it finishes, since accepted updates may have removed expired versions).
+pub fn open_default(core: &SharedCore, app: &App, product_id: &str) -> anyhow::Result<crate::launch::Started> {
+    let st = launch_version(core, product_id, None)?;
+    let app = app.clone();
+    crate::launch::accept_in_background(core, product_id, &st, move |_| {
+        let _ = app.emit("apps://changed", ());
+    });
+    Ok(st)
 }
 
 /// GUI "Open" for the default version (`tag = None`) or a specific installed version.
@@ -623,11 +671,26 @@ pub fn uninstall_version(core: &Core, product_id: &str, tag: &str) -> anyhow::Re
 /// the new version, keep `keep_previous` older ones. Never the default, never one installed on purpose, never
 /// another channel's version, never a running one. Returns the removed tags.
 pub fn prune_versions(paths: &crate::paths::Paths, app: &mut InstalledApp, keep_previous: usize, channel: crate::github::Channel, newest: &str) -> Vec<String> {
+    prune_inner(paths, app, keep_previous, channel, newest, false)
+}
+
+/// Retention for products with `acceptBeforePrune`, run once `newest` has been accepted: like `prune_versions`,
+/// but at least one previous version is always kept for rollback, and accepted versions (known to start) take
+/// the kept places before versions that never passed the check.
+pub fn prune_after_accept(paths: &crate::paths::Paths, app: &mut InstalledApp, keep_previous: usize, channel: crate::github::Channel, newest: &str) -> Vec<String> {
+    prune_inner(paths, app, keep_previous.max(1), channel, newest, true)
+}
+
+fn prune_inner(paths: &crate::paths::Paths, app: &mut InstalledApp, keep_previous: usize, channel: crate::github::Channel, newest: &str, accepted_first: bool) -> Vec<String> {
     let cur = app.current.clone();
     app.versions.sort_by(|a, b| compare_tags(&b.tag, &a.tag));
+    let mut order: Vec<&InstalledVersion> = app.versions.iter().collect();
+    if accepted_first {
+        order.sort_by(|a, b| b.accepted.cmp(&a.accepted).then_with(|| compare_tags(&b.tag, &a.tag)));
+    }
     let mut kept = 0;
     let mut remove = vec![];
-    for v in &app.versions {
+    for v in order {
         if v.tag == cur || v.keep || v.channel() != channel || !compare_tags(&v.tag, newest).is_lt() {
             continue;
         }
@@ -972,6 +1035,34 @@ mod version_tests {
         let mut app = InstalledApp { product_id: "X".into(), current: "v1.0.0".into(), default_pinned: true, versions: vec![v("v1.0.0", false), v("v1.1.0", false), v("v1.2.0", false)], ..Default::default() };
         prune_versions(&paths, &mut app, 0, Channel::Stable, "v1.2.0");
         assert!(app.version("v1.0.0").is_some() && app.version("v1.2.0").is_some());
+    }
+
+    #[test]
+    fn retention_after_acceptance_keeps_a_working_previous_version() {
+        let root = std::env::temp_dir().join(format!("cyw-prune-acc-{}", std::process::id()));
+        let paths = crate::paths::Paths::for_test(&root);
+        let acc = |t: &str, a: bool| InstalledVersion { accepted: a, ..v(t, false) };
+        // v0.4.0 is new and accepted; v0.3.0 never started successfully; v0.2.0 is the last version known to work
+        let mut app = InstalledApp {
+            product_id: "X".into(),
+            current: "v0.4.0-alpha".into(),
+            versions: vec![acc("v0.1.0-alpha", true), acc("v0.2.0-alpha", true), acc("v0.3.0-alpha", false), acc("v0.4.0-alpha", true)],
+            ..Default::default()
+        };
+        // keepPreviousVersions = 0 still keeps one previous version for rollback, and it is the accepted one
+        let mut removed = prune_after_accept(&paths, &mut app, 0, Channel::Alpha, "v0.4.0-alpha");
+        removed.sort();
+        assert_eq!(removed, vec!["v0.1.0-alpha".to_string(), "v0.3.0-alpha".to_string()]);
+        let tags: Vec<&str> = app.versions.iter().map(|v| v.tag.as_str()).collect();
+        assert_eq!(tags, vec!["v0.4.0-alpha", "v0.2.0-alpha"]);
+        // the plain retention is unchanged: the newest older version is kept whether accepted or not
+        let mut app = InstalledApp {
+            product_id: "X".into(),
+            current: "v0.4.0-alpha".into(),
+            versions: vec![acc("v0.2.0-alpha", true), acc("v0.3.0-alpha", false), acc("v0.4.0-alpha", true)],
+            ..Default::default()
+        };
+        assert_eq!(prune_versions(&paths, &mut app, 1, Channel::Alpha, "v0.4.0-alpha"), vec!["v0.2.0-alpha".to_string()]);
     }
 
     #[test]

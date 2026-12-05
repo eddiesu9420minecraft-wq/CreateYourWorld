@@ -1,4 +1,4 @@
-import { api, ARCH_LABEL, CHANNEL_LABEL, OS_LABEL, type Channel, type ProductView } from "../api";
+import { api, localized, ARCH_LABEL, CHANNEL_LABEL, OS_LABEL, type Channel, type ProductView } from "../api";
 import { useStore } from "../store";
 import { ProductGlyph } from "./Icon";
 import { Badge, Button, JobProgress, Modal } from "./ui";
@@ -88,17 +88,18 @@ export function ProductActions({ p, onDetails, compact }: { p: ProductView; onDe
 
 /** One card per product: icon, name, short description, install state, actions. Versions live on their own page. */
 export function ProductCard({ p, onOpen }: { p: ProductView; onOpen: () => void }) {
+  const t = localized(p);
   return (
     <div className="card product-card" data-product={p.id}>
       <div className="row gap-14 top">
-        <ProductGlyph glyph={p.glyph} />
+        <ProductGlyph glyph={p.glyph} icon={p.icon} />
         <div className="grow">
           <div className="row gap-8 wrap">
             <div className="product-name">{p.name}</div>
             <OriginBadge p={p} />
             {statusBadge(p)}
           </div>
-          <div className="product-desc small">{p.tagline}</div>
+          <div className="product-desc small">{t.tagline}</div>
           {p.ce && <div className="muted small">由 {p.ce.author || p.ce.namespace} 發布{p.ce.authorVerified ? "（已驗證）" : ""} · {p.ce.license}</div>}
           {p.pathProblem && p.cli && p.installed && <div className="callout warn small">{p.pathProblem}</div>}
         </div>
@@ -110,6 +111,7 @@ export function ProductCard({ p, onOpen }: { p: ProductView; onOpen: () => void 
 
 export function ProductDetail({ p, onClose }: { p: ProductView; onClose: () => void }) {
   const { info, run, refresh } = useStore();
+  const t = localized(p);
   const setChannel = async (c: Channel) => {
     await run(() => api.setChannel(p.id, c));
     await refresh(false);
@@ -117,14 +119,14 @@ export function ProductDetail({ p, onClose }: { p: ProductView; onClose: () => v
   return (
     <Modal wide onClose={onClose} title={
       <div className="row gap-12">
-        <ProductGlyph glyph={p.glyph} size={40} />
+        <ProductGlyph glyph={p.glyph} icon={p.icon} size={40} />
         <div>
           <div>{p.name}</div>
-          <div className="small muted">{p.tagline}</div>
+          <div className="small muted">{t.tagline}</div>
         </div>
       </div>
     }>
-      <p>{p.description}</p>
+      <p>{t.description}</p>
       <CePublisher p={p} />
       <div className="row gap-12 wrap detail-bar">
         <OriginBadge p={p} />

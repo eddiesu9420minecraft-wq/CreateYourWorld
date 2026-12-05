@@ -216,8 +216,8 @@ async fn install_app(app: AppHandle, core: State<'_, SharedCore>, product_id: St
 }
 
 #[tauri::command]
-fn launch_app(core: State<'_, SharedCore>, product_id: String) -> Res<()> {
-    hub::launch_current(&core, &product_id).map_err(|e| format!("{e:#}"))
+fn launch_app(app: AppHandle, core: State<'_, SharedCore>, product_id: String) -> Res<()> {
+    hub::open_default(&core, &h(&app), &product_id).map(|_| ()).map_err(|e| format!("{e:#}"))
 }
 
 // ---------------------------------------------------------------- versions ----
@@ -259,7 +259,11 @@ fn launch_version(app: AppHandle, core: State<'_, SharedCore>, product_id: Strin
     }
     let choice = if isolated { cyw_core::dataguard::DataChoice::Isolated } else { cyw_core::dataguard::DataChoice::Default };
     let r = cyw_core::launch::launch_ref(&core, &product_id, Some(&tag), &[], cyw_core::launch::Mode::Detach, choice).map_err(|e| format!("{e:#}"))?;
-    core.notify_apps_changed(&h(&app));
+    let host = h(&app);
+    core.notify_apps_changed(&host);
+    cyw_core::launch::accept_in_background(&core, &product_id, &r, move |_| {
+        host.emit_json("apps://changed", serde_json::Value::Null);
+    });
     Ok(r)
 }
 
@@ -879,6 +883,35 @@ pub fn run() {
     // (or receives hand-offs from) the user's real CYW.
     // Otherwise single-instance must be registered first: a second process forwards its arguments here and exits.
     let isolated = std::env::var_os("PIKARA_CYW_DATA_DIR").is_some_and(|d| !d.is_empty());
+    // Debug / test runs: check the data folder before anything else starts (single-instance hand-off, WebView,
+    // splash), so a run that would use the real CYW data exits without touching it.
+    let resolved = paths::Paths::resolve();
+    if let (Some(_), Err(e)) = (paths::test_mode(), &resolved) {
+        eprintln!("[cyw] {e}");
+        std::process::exit(2);
+    }
+    // Tauri creates the windows of tauri.conf.json with their WebView data folder forced to the real
+    // `app_local_data_dir` (%LOCALAPPDATA%\com.pikara.cyw, created if missing; WebView2 adds EBWebView). An isolated
+    // run instead builds those windows itself, first thing in `setup`, with the data folder inside the isolated one.
+    let mut context = tauri::generate_context!();
+    let webview_dir = match (&resolved, isolated) {
+        (Ok(p), true) => Some(p.data.clone()),
+        _ => None,
+    };
+    let deferred_windows: Vec<tauri::utils::config::WindowConfig> = match &webview_dir {
+        Some(_) => context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .filter(|w| w.create)
+            .map(|w| {
+                w.create = false;
+                w.clone()
+            })
+            .collect(),
+        None => vec![],
+    };
     let mut builder = tauri::Builder::default();
     if !isolated {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
@@ -897,7 +930,12 @@ pub fn run() {
         .manage(PendingOpen(std::sync::Mutex::new(open_feedback_arg(&std::env::args().collect::<Vec<_>>()))))
         .plugin(tauri_plugin_opener::init())
         .plugin(pikara_splash::init(splash_config()))
-        .setup(|app| {
+        .setup(move |app| {
+            if let Some(dir) = &webview_dir {
+                for w in &deferred_windows {
+                    tauri::WebviewWindowBuilder::from_config(app.handle(), w)?.data_directory(dir.clone()).build()?;
+                }
+            }
             let handle = app.handle().clone();
             let paths = paths::Paths::resolve()?;
             let core: SharedCore = Arc::new(Core::new(paths)?);
@@ -982,7 +1020,7 @@ pub fn run() {
             feedback_api,
             feedback_attachment,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building Create Your World")
         .run(|app, event| {
             // Auto mode: a verified, staged CYW update is applied when the user quits.

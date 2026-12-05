@@ -48,6 +48,9 @@ pub struct Settings {
     /// Per-product data separation and data-guard policy (see `dataguard`). Absent = defaults
     /// (prerelease data isolated from stable, incompatible data refused).
     pub data_policies: BTreeMap<String, crate::dataguard::DataPolicy>,
+    /// Fields written by other CYW versions that this one does not know: kept, never dropped.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -64,6 +67,7 @@ impl Default for Settings {
             mode: crate::source::Mode::Official,
             ce_download_stats: false,
             data_policies: BTreeMap::new(),
+            extra: BTreeMap::new(),
         }
     }
 }

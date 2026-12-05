@@ -118,7 +118,12 @@ pub fn profiles_root(core: &Core, product_id: &str) -> PathBuf {
 }
 
 pub fn policy(core: &Core, product_id: &str) -> DataPolicy {
-    core.settings.read().unwrap().data_policies.get(product_id).copied().unwrap_or_default()
+    if let Some(p) = core.settings.read().unwrap().data_policies.get(product_id).copied() {
+        return p;
+    }
+    // not chosen by the user: the catalog's default for this product
+    let share = core.product(product_id).ok().and_then(|p| p.data).is_some_and(|d| d.share_with_stable_by_default);
+    DataPolicy { share_with_stable: share, ..DataPolicy::default() }
 }
 
 fn base_profile(channel: Channel, separable: bool, policy: DataPolicy, choice: DataChoice) -> &'static str {
@@ -261,7 +266,7 @@ mod tests {
     fn product(separable: bool) -> Product {
         let mut p: Product = serde_json::from_value(serde_json::json!({"id": "Demo", "name": "Demo", "tagline": "", "description": ""})).unwrap();
         if separable {
-            p.data = Some(crate::catalog::DataSpec { env: "DEMO_DATA".into() });
+            p.data = Some(crate::catalog::DataSpec { env: "DEMO_DATA".into(), share_with_stable_by_default: false });
         }
         p
     }
