@@ -112,10 +112,12 @@ pub fn test_mode() -> Option<&'static str> {
     if cfg!(feature = "test-feed") {
         return Some("測試版（test-feed build）");
     }
-    for v in ["PIKARA_CYW_TEST_FEED", "PIKARA_CYW_TEST_RELEASES", "PIKARA_CYW_TEST_CATALOG", "PIKARA_CYW_TEST"] {
-        if std::env::var_os(v).is_some_and(|x| !x.is_empty()) {
-            return Some("測試模式（測試環境變數）");
-        }
+    // Release build from here on. The test-feed variables (`…_FEED`, `…_RELEASES`, `…_CATALOG`) do nothing in a
+    // release build (the `testfeed` module is compiled out) and their names must not appear in its binary (the `rc`
+    // and `release` workflows fail on them), so only the generic marker is checked: a test script that runs a
+    // release binary sets `PIKARA_CYW_TEST=1` to get the same refusal of the real folder.
+    if std::env::var_os("PIKARA_CYW_TEST").is_some_and(|x| !x.is_empty()) {
+        return Some("測試模式（測試環境變數）");
     }
     None
 }

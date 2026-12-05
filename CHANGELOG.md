@@ -23,7 +23,8 @@ All notable changes to Create Your World. Versions follow SemVer; `-alpha` build
 - Catalog `icon` (bundled official icon) and `i18n` (localized texts) fields.
 
 ### Fixed — never touch real data from tests; migrations safe for CYW 0.1.x
-- **Real-data guard.** Debug builds, `test-feed` builds and runs with a test variable (`PIKARA_CYW_TEST_*`) refuse to
+- **Real-data guard.** Debug builds, `test-feed` builds and runs with `PIKARA_CYW_TEST=1` (the only test variable a
+  release build reads; release binaries contain none of the test-feed variable names) refuse to
   start unless `PIKARA_CYW_DATA_DIR` names a separate folder, and refuse a folder that is, contains or is inside the
   real CYW data or cache folder (absolute, case-insensitive on Windows, junctions / symlinks resolved). Such runs also
   never change the real user PATH (`PIKARA_CYW_ENV_KEY` required on Windows). The GUI checks this before anything
