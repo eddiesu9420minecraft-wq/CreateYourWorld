@@ -31,6 +31,8 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
       - run: npm ci
       - run: npm run build
+      - name: pikara-vfs (storage URIs, traversal/symlink/junction checks, vault delete guard, migration rollback)
+        run: cargo test --manifest-path crates/pikara-vfs/Cargo.toml
       - name: pikara-secure (offline + live security tests)
         run: cargo test --manifest-path crates/pikara-secure/Cargo.toml --lib --test attacks -- --include-ignored --nocapture
       - name: cyw CLI sidecar (required by the app build)

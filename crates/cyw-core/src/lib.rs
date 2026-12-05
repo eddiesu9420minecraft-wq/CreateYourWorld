@@ -30,6 +30,7 @@ pub(crate) mod testkeys;
 pub(crate) mod testhttp;
 pub mod util;
 pub mod verify;
+pub mod vault;
 pub mod versions;
 pub mod dataguard;
 pub mod shared;

@@ -27,6 +27,8 @@ anyhow = "1"
 dirs = "7"
 fs4 = { version = "0.13", features = ["sync"] }
 pikara-secure = { path = "../pikara-secure" }
+# Pikara storage URIs (res:// vault:// cache:// temp://) and the vault delete guard
+pikara-vfs = { path = "../pikara-vfs" }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 url = "2"
 # CYW Account refresh token: OS credential store only (Windows Credential Manager, macOS Keychain, Secret Service)

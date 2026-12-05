@@ -505,7 +505,7 @@ fn backup_path(target: &Path) -> PathBuf {
 fn apply(plan: &ApplyPlan) -> bool {
     use std::os::windows::process::CommandExt;
     let backup = backup_path(&plan.target);
-    let _ = std::fs::remove_dir_all(&backup);
+    let _ = crate::vault::remove_dir_all(&backup);
     if let Err(e) = copy_dir(&plan.target, &backup) {
         log(plan, &format!("backup failed: {e}; not updating"));
         return false;
@@ -519,12 +519,12 @@ fn apply(plan: &ApplyPlan) -> bool {
     let version = reported_version(&new_exe);
     log(plan, &format!("installer status {status:?}, new binary reports {version:?}"));
     if installed_ok && version.as_deref() == Some(plan.expected_version.as_str()) {
-        let _ = std::fs::remove_dir_all(&backup);
+        let _ = crate::vault::remove_dir_all(&backup);
         let _ = std::fs::remove_file(&plan.package);
         return true;
     }
     // Roll back: put the previous files back exactly as they were.
-    let _ = std::fs::remove_dir_all(&plan.target);
+    let _ = crate::vault::remove_dir_all(&plan.target);
     if let Err(e) = std::fs::rename(&backup, &plan.target).or_else(|_| copy_dir(&backup, &plan.target)) {
         log(plan, &format!("ROLLBACK FAILED: {e}; backup kept at {}", backup.display()));
     }
@@ -538,23 +538,23 @@ fn apply(plan: &ApplyPlan) -> bool {
         None => return false,
     };
     let staging = parent.join(format!(".cyw-staging-{}", now_secs()));
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = crate::vault::remove_dir_all(&staging);
     if let Err(e) = std::fs::create_dir_all(&staging).map_err(anyhow::Error::from).and_then(|_| crate::archive::extract_tar_gz(&plan.package, &staging)) {
         log(plan, &format!("extract failed: {e}"));
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = crate::vault::remove_dir_all(&staging);
         return false;
     }
     let new_app = std::fs::read_dir(&staging).ok().and_then(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "app")));
     let Some(new_app) = new_app else {
         log(plan, "no .app in archive");
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = crate::vault::remove_dir_all(&staging);
         return false;
     };
     let backup = backup_path(&plan.target);
-    let _ = std::fs::remove_dir_all(&backup);
+    let _ = crate::vault::remove_dir_all(&backup);
     if let Err(e) = std::fs::rename(&plan.target, &backup) {
         log(plan, &format!("cannot move current app aside: {e}"));
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = crate::vault::remove_dir_all(&staging);
         return false;
     }
     if std::fs::rename(&new_app, &plan.target).is_ok() {
@@ -562,15 +562,15 @@ fn apply(plan: &ApplyPlan) -> bool {
         let v = reported_version(&exe);
         log(plan, &format!("new binary reports {v:?}"));
         if v.as_deref() == Some(plan.expected_version.as_str()) {
-            let _ = std::fs::remove_dir_all(&backup);
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = crate::vault::remove_dir_all(&backup);
+            let _ = crate::vault::remove_dir_all(&staging);
             let _ = std::fs::remove_file(&plan.package);
             return true;
         }
-        let _ = std::fs::remove_dir_all(&plan.target);
+        let _ = crate::vault::remove_dir_all(&plan.target);
     }
     let _ = std::fs::rename(&backup, &plan.target);
-    let _ = std::fs::remove_dir_all(&staging);
+    let _ = crate::vault::remove_dir_all(&staging);
     false
 }
 
