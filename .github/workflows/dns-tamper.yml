@@ -27,6 +27,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: crates/pikara-secure }
+      # cyw links the OS keychain (keyring → dbus-secret-service → libdbus-sys), which needs the dbus headers on
+      # Linux; same packages as ci.yml. Installed before DNS is poisoned.
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev pkg-config
       # Build first: once DNS is poisoned, cargo itself can no longer reach crates.io.
       - name: Build test binary
         run: cargo test --manifest-path crates/pikara-secure/Cargo.toml --test dns_tamper --no-run
