@@ -2,6 +2,34 @@
 
 All notable changes to Create Your World. Versions follow SemVer; `-alpha` builds are pre-releases.
 
+## [Unreleased]
+
+### Added — RunLlama in the official catalog
+- **RunLlama** (local AI model manager, MIT) is an official product: official icon, name, version list and a
+  description in Traditional Chinese, Simplified Chinese and English (GUI follows the system language; `cyw info`
+  follows `--lang`).
+- Installs from GitHub Releases (`RunLlama_<version>_x64-setup.exe`, NSIS, silent, one folder per version) on
+  **Windows x64 only**; every other OS / CPU shows "no build for this platform" without offering an install.
+  Channels Alpha (default), Beta, Stable.
+- Verification: GitHub digest, **required** `SHA256SUMS` (new catalog flag `requireChecksumFile`), and the minisign
+  signature with the Pikara release key.
+- **Acceptance before cleanup** (new catalog flag `acceptBeforePrune`): an update keeps every older version until
+  the new version, started through CYW, is still running after 8 s. Only then are expired versions removed, and at
+  least one previous *accepted* version is always kept for rollback (`hub::prune_after_accept`). Recorded as
+  `accepted` on the installed version.
+- Data: catalog `data.shareWithStableByDefault` — prerelease channels share the product's own storage unless the user
+  opts out. RunLlama keeps models, chats, settings and AutoTune results in its own movable `ssd://` root; CYW never
+  copies or re-downloads GGUF files. `--data isolated` uses `RUNLLAMA_STORAGE_BASE`. Uninstall keeps all data.
+- Catalog `icon` (bundled official icon) and `i18n` (localized texts) fields.
+
+### Fixed
+- NSIS installs passed `/D=` with forward slashes when CYW's data folder was given that way; Tauri's installer then
+  ignored it and installed over the product's *previous install location* (another copy outside CYW). CYW now always
+  passes a backslash Windows path, and the error names the folder it expected.
+- Removing an older side-by-side NSIS version ran its uninstaller, which deletes the product's single "Apps &
+  features" entry even when it belongs to a newer version. The uninstaller now runs only for the version that entry
+  points at; other versions are removed as folders.
+
 ## [0.2.0-alpha] — release candidate (not yet released)
 
 Everything since v0.1.3-alpha.

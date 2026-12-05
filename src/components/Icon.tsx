@@ -1,3 +1,4 @@
+import { PRODUCT_ICONS } from "./productIcons";
 /** Original line icons (24×24, stroke = currentColor). */
 const PATHS: Record<string, string> = {
   home: "M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z",
@@ -50,7 +51,12 @@ export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS 
 }
 
 /** Product artwork: geometric glyphs, never letter monograms. */
-export function ProductGlyph({ glyph, size = 56 }: { glyph: string | null; size?: number }) {
+export function ProductGlyph({ glyph, icon, size = 56 }: { glyph: string | null; icon?: string | null; size?: number }) {
+  const official = icon ? PRODUCT_ICONS[icon] : undefined;
+  if (official) {
+    // the product's own icon (full-bleed artwork, no glyph frame)
+    return <img className="product-icon" src={official} width={size} height={size} alt="" aria-hidden draggable={false} />;
+  }
   return (
     <div className="glyph" style={{ width: size, height: size }}>
       <svg viewBox="0 0 48 48" width={size * 0.62} height={size * 0.62} fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">

@@ -216,8 +216,8 @@ async fn install_app(app: AppHandle, core: State<'_, SharedCore>, product_id: St
 }
 
 #[tauri::command]
-fn launch_app(core: State<'_, SharedCore>, product_id: String) -> Res<()> {
-    hub::launch_current(&core, &product_id).map_err(|e| format!("{e:#}"))
+fn launch_app(app: AppHandle, core: State<'_, SharedCore>, product_id: String) -> Res<()> {
+    hub::open_default(&core, &h(&app), &product_id).map(|_| ()).map_err(|e| format!("{e:#}"))
 }
 
 // ---------------------------------------------------------------- versions ----
@@ -259,7 +259,11 @@ fn launch_version(app: AppHandle, core: State<'_, SharedCore>, product_id: Strin
     }
     let choice = if isolated { cyw_core::dataguard::DataChoice::Isolated } else { cyw_core::dataguard::DataChoice::Default };
     let r = cyw_core::launch::launch_ref(&core, &product_id, Some(&tag), &[], cyw_core::launch::Mode::Detach, choice).map_err(|e| format!("{e:#}"))?;
-    core.notify_apps_changed(&h(&app));
+    let host = h(&app);
+    core.notify_apps_changed(&host);
+    cyw_core::launch::accept_in_background(&core, &product_id, &r, move |_| {
+        host.emit_json("apps://changed", serde_json::Value::Null);
+    });
     Ok(r)
 }
 

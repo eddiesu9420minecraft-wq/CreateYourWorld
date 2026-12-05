@@ -528,6 +528,7 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
             keep: info.keep,
             data_compat: Some(compat.clone()),
             shared: shared.clone(),
+            accepted: false,
         });
         let make = match info.make_default {
             Some(true) => true,
@@ -537,7 +538,9 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
         if make {
             entry.current = info.tag.clone();
         }
-        if !info.keep {
+        // products that require acceptance keep every older version until the new one has started successfully
+        // (`launch::accept`); the others prune right away
+        if !info.keep && !product.accept_before_prune {
             prune_versions(&core.paths, entry, keep, channel, &info.tag);
         }
         Ok(())
@@ -554,7 +557,7 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
     }
 
     if core.settings.read().unwrap().launch_after_install && info.make_default != Some(false) {
-        let _ = crate::hub::launch_current(core, &info.product_id);
+        let _ = crate::hub::open_default(core, app, &info.product_id);
     }
     Ok(())
 }
@@ -612,6 +615,7 @@ async fn verify_download(core: &SharedCore, info: &JobInfo, product: &crate::cat
         },
         None => verify::check_sums_file(&sha, None, &info.asset.name),
     };
+    let checksum_file = if product.require_checksum_file { verify::required(checksum_file) } else { checksum_file };
     let signature = match (&product.minisign_public_key, &info.sig_url) {
         (None, Some(_)) => Check::new(CheckStatus::NotConfigured, "發布附有簽章，但產品清單未設定公鑰，無法驗證"),
         (None, None) => Check::new(CheckStatus::NotConfigured, "此產品尚未設定發布簽章公鑰"),

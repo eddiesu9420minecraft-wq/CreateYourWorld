@@ -10,6 +10,15 @@ pub enum Lang {
 }
 
 impl Lang {
+    /// BCP 47 tag, for catalog texts (`Product::localized`).
+    pub fn tag(self) -> &'static str {
+        match self {
+            Lang::ZhTw => "zh-TW",
+            Lang::ZhCn => "zh-CN",
+            Lang::En => "en",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.to_ascii_lowercase().replace('_', "-");
         if s.starts_with("zh-cn") || s.starts_with("zh-sg") || s.starts_with("zh-hans") {
@@ -51,6 +60,10 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         "offer_download" => ("{} 尚未安裝。要現在下載並安裝嗎？[y/N] ", "{} 尚未安装。要现在下载并安装吗？[y/N] ", "{} is not installed. Download and install it now? [y/N] "),
         "hint_download" => ("{} 尚未安裝；請執行：cyw download {}", "{} 尚未安装；请运行：cyw download {}", "{} is not installed; run: cyw download {}"),
         "started" => ("已啟動 {}（PID {}）", "已启动 {}（PID {}）", "Started {} (PID {})"),
+        "accepting" => ("確認 {} 能正常執行（{} 秒）…", "确认 {} 能正常运行（{} 秒）…", "Checking that {} keeps running ({} s)…"),
+        "accepted" => ("{} 已通過驗收", "{} 已通过验收", "{} accepted"),
+        "accepted_pruned" => ("已清理過期版本：{}（保留上一個可用版本供回復）", "已清理过期版本：{}（保留上一个可用版本供回滚）", "Removed expired versions: {} (the previous working version is kept for rollback)"),
+        "not_accepted" => ("{} 很快就結束了，未通過驗收；舊版本都保留，可用 `cyw rollback {}` 回復", "{} 很快就退出了，未通过验收；旧版本都保留，可用 `cyw rollback {}` 回滚", "{} exited early and was not accepted; older versions are kept (`cyw rollback {}` goes back)"),
         "nothing_to_update" => ("沒有可更新的軟體", "没有可更新的软件", "Nothing to update"),
         "self_ready" => ("Create Your World {} 已下載並通過驗證；本指令結束後由更新程式安裝（失敗會自動還原）。紀錄：{}", "Create Your World {} 已下载并通过验证；本命令结束后由更新程序安装（失败会自动还原）。日志：{}", "Create Your World {} is downloaded and verified; it is installed after this command exits (restored automatically on failure). Log: {}"),
         "self_latest" => ("Create Your World 已是最新版本（{}）", "Create Your World 已是最新版本（{}）", "Create Your World is up to date ({})"),

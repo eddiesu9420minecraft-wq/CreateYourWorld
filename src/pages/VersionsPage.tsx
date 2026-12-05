@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, CHANNEL_LABEL, errText, formatBytes, formatDate, type Channel, type DataPolicy, type ProductVersions, type VersionView, type VerifySummary } from "../api";
+import { api, localized, CHANNEL_LABEL, errText, formatBytes, formatDate, type Channel, type DataPolicy, type ProductVersions, type VersionView, type VerifySummary } from "../api";
 import { useStore } from "../store";
 import { ProductGlyph, Icon } from "../components/Icon";
 import { OriginBadge } from "../components/Product";
@@ -108,14 +108,14 @@ export function VersionsPage({ productId, onBack, onDetails }: { productId: stri
       <div className="row gap-8 mb-8"><Button kind="ghost" small icon="undo" onClick={onBack}>返回</Button></div>
       <div className="card versions-head">
         <div className="row gap-14 top">
-          <ProductGlyph glyph={p.glyph} size={52} />
+          <ProductGlyph glyph={p.glyph} icon={p.icon} size={52} />
           <div className="grow">
             <div className="row gap-8 wrap">
               <h2 className="m-0">{p.name}</h2>
               <OriginBadge p={p} />
               {p.installed ? <Badge tone="ok">已安裝 {installed.length} 個版本</Badge> : <Badge>未安裝</Badge>}
             </div>
-            <div className="muted small">{p.tagline}</div>
+            <div className="muted small">{localized(p).tagline}</div>
             <div className="small mt-8">
               {pv.default ? <>預設啟動版本 <b className="mono">{pv.default}</b> · {pv.defaultPinned ? "已固定（更新會另外安裝，不改變預設）" : "跟隨更新"}</> : "尚未安裝任何版本"}
               <span className="muted"> · 更新頻道：{CHANNEL_LABEL[p.channel]}</span>

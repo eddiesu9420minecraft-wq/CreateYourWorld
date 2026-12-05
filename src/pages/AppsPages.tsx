@@ -161,7 +161,7 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
             return (
               <div key={p.id} className="list-block">
                 <div className="list-row">
-                  <ProductGlyph glyph={p.glyph} size={44} />
+                  <ProductGlyph glyph={p.glyph} icon={p.icon} size={44} />
                   <div className="grow">
                     <div className="row gap-8 wrap">
                       <b>{p.name}</b>
@@ -224,7 +224,7 @@ export function UpdatesPage({ onOpen }: { onOpen: (id: string) => void }) {
         <div className="card list">
           {list.map((p) => (
             <div key={p.id} className="list-row">
-              <ProductGlyph glyph={p.glyph} size={44} />
+              <ProductGlyph glyph={p.glyph} icon={p.icon} size={44} />
               <div className="grow">
                 <div><b>{p.name}</b> <span className="muted">{p.installed!.current} → </span><b className="gold">{p.update!.tag}</b></div>
                 <div className="small muted">{formatDate(p.update!.publishedAt)} · {p.update!.asset && formatBytes(p.update!.asset.size)} · {p.channel} 頻道</div>

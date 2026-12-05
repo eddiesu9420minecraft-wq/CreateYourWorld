@@ -103,6 +103,79 @@ pub fn launch_ref(core: &Core, product_id: &str, tag: Option<&str>, args: &[OsSt
     Ok(Started { launched, version: v.tag.clone(), channel: v.channel(), data: plan })
 }
 
+/// Seconds a started version must keep running to be accepted. Debug / test-feed builds may shorten it
+/// (`PIKARA_CYW_ACCEPT_SECS`) for tests; release builds always use the default.
+pub fn accept_secs() -> u64 {
+    #[cfg(any(debug_assertions, feature = "test-feed"))]
+    if let Some(s) = std::env::var("PIKARA_CYW_ACCEPT_SECS").ok().and_then(|s| s.parse().ok()) {
+        return s;
+    }
+    8
+}
+
+/// Does this start need the acceptance check afterwards? Products with `acceptBeforePrune`, versions not yet
+/// accepted, window (detached) starts only: a command-line run says nothing about whether the app works.
+pub fn needs_accept(core: &Core, product_id: &str, started: &Started) -> bool {
+    if !matches!(started.launched, Launched::Detached { .. }) {
+        return false;
+    }
+    let Ok(p) = core.product(product_id) else { return false };
+    p.accept_before_prune && core.installed_app(&p.id).and_then(|a| a.version(&started.version).cloned()).is_some_and(|v| !v.accepted)
+}
+
+/// Result of an acceptance check.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Acceptance {
+    pub accepted: bool,
+    /// Expired versions removed afterwards.
+    pub removed: Vec<String>,
+}
+
+/// Acceptance check (blocking for `accept_secs`): the version CYW just started must still be running at the end.
+/// It is then recorded as accepted and — if it is the default version — the versions its update left behind are
+/// pruned (`hub::prune_after_accept`: at least one previous working version stays for rollback). A version that
+/// exits early (crash, refused to start) is not accepted and nothing is removed, so the user can roll back.
+pub fn accept(core: &Core, product_id: &str, tag: &str) -> anyhow::Result<Acceptance> {
+    let p = core.product(product_id)?;
+    let app = core.installed_app(&p.id).ok_or_else(|| anyhow!("{} 尚未安裝", p.id))?;
+    let v = app.version(tag).cloned().ok_or_else(|| anyhow!("{} 尚未安裝版本 {tag}", p.id))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(accept_secs());
+    let mut running = crate::procs::running_under(&v.dir);
+    while running && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        running = crate::procs::running_under(&v.dir);
+    }
+    if !running {
+        return Ok(Acceptance { accepted: false, removed: vec![] });
+    }
+    let keep = core.settings.read().unwrap().keep_previous_versions as usize;
+    let removed = core.modify_installed(|db| {
+        let Some(a) = db.apps.get_mut(&p.id) else { return Ok(vec![]) };
+        let Some(x) = a.versions.iter_mut().find(|x| x.tag == v.tag) else { return Ok(vec![]) };
+        x.accepted = true;
+        let (channel, kept_on_purpose) = (x.channel(), x.keep);
+        if !p.accept_before_prune || kept_on_purpose || !crate::versions::tags_equal(&a.current, &v.tag) {
+            return Ok(vec![]);
+        }
+        Ok(crate::hub::prune_after_accept(&core.paths, a, keep, channel, &v.tag))
+    })?;
+    Ok(Acceptance { accepted: true, removed })
+}
+
+/// GUI: run the acceptance check on its own thread when this start needs one; `done` runs afterwards (refresh).
+pub fn accept_in_background(core: &crate::hub::SharedCore, product_id: &str, started: &Started, done: impl FnOnce(Acceptance) + Send + 'static) {
+    if !needs_accept(core, product_id, started) {
+        return;
+    }
+    let (core, id, tag) = (core.clone(), product_id.to_string(), started.version.clone());
+    std::thread::spawn(move || {
+        if let Ok(a) = accept(&core, &id, &tag) {
+            done(a);
+        }
+    });
+}
+
 fn spawn(p: &crate::catalog::Product, launch: &Path, args: &[OsString], mode: Mode, env: &[(String, OsString)]) -> anyhow::Result<Launched> {
     let wait = match mode {
         Mode::Wait => true,

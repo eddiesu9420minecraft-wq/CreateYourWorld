@@ -556,7 +556,8 @@ fn list_installed(core: &SharedCore, out: &Out) -> anyhow::Result<(i32, Value)> 
 async fn info_cmd(core: &SharedCore, out: &Out, name: &str) -> anyhow::Result<(i32, Value)> {
     let p = core.product(&VersionRef::parse(name)?.product)?.clone();
     let v = hub::product_view(core, &p, false).await;
-    out.print(&format!("{} — {}\n{}\nrepo: {}\nlatest: {}\ninstalled: {}", v.id, v.tagline, v.description, v.repo.clone().unwrap_or_default(),
+    let (_, tagline, description) = p.localized(out.lang.tag());
+    out.print(&format!("{} — {}\n{}\nrepo: {}\nlatest: {}\ninstalled: {}", v.id, tagline, description,v.repo.clone().unwrap_or_default(),
         v.latest.as_ref().map(|r| r.tag.as_str()).unwrap_or("—"), v.installed.as_ref().map(|a| a.current.as_str()).unwrap_or("—")));
     Ok((code::OK, serde_json::to_value(&v)?))
 }
@@ -744,9 +745,25 @@ async fn run_cmd(core: &SharedCore, app: &App, out: &Out, name: &str, data: cyw_
     out.debug(&tf(out.lang, "data_profile", &[&st.data.profile, &dir]));
     let base = json!({"package": p.id, "version": st.version, "channel": st.channel, "dataProfile": st.data.profile, "dataDir": st.data.dir, "dataNotes": st.data.notes});
     let mut v = base.as_object().cloned().unwrap_or_default();
+    let needs_accept = launch::needs_accept(core, &p.id, &st);
     match st.launched {
         Launched::Detached { pid, program } => {
             out.ok(&tf(out.lang, "started", &[&format!("{} {}", p.id, st.version), &pid.to_string()]));
+            if needs_accept {
+                let name = format!("{} {}", p.id, st.version);
+                out.info(&tf(out.lang, "accepting", &[&name, &launch::accept_secs().to_string()]));
+                let acc = launch::accept(core, &p.id, &st.version)?;
+                if acc.accepted {
+                    out.ok(&tf(out.lang, "accepted", &[&name]));
+                    if !acc.removed.is_empty() {
+                        out.ok(&tf(out.lang, "accepted_pruned", &[&acc.removed.join(", ")]));
+                    }
+                } else {
+                    out.warn(&tf(out.lang, "not_accepted", &[&name, &p.id]));
+                }
+                v.insert("accepted".into(), json!(acc.accepted));
+                v.insert("removedVersions".into(), json!(acc.removed));
+            }
             v.insert("pid".into(), json!(pid));
             v.insert("program".into(), json!(program));
             v.insert("detached".into(), json!(true));

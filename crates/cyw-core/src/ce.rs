@@ -262,6 +262,10 @@ impl CeIndex {
             plugin_index: None,
             source: Source::Ce,
             data: None,
+            icon: None,
+            i18n: Default::default(),
+            require_checksum_file: false,
+            accept_before_prune: false,
         })
     }
 

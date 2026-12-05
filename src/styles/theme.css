@@ -106,6 +106,7 @@ select { height: 32px; padding: 0 10px; border-radius: 8px; background: var(--pa
 .product-desc { margin: 0; color: var(--text-2); line-height: 1.6; flex: 1; }
 .product-job { min-width: 240px; flex: 1; }
 .glyph { flex: none; display: grid; place-items: center; border-radius: 22%; color: var(--gold-2); background: linear-gradient(150deg, #2a2a31, #1a1a1f); border: 1px solid var(--border); }
+.product-icon { flex: none; display: block; border-radius: 22%; user-select: none; }
 .list { padding: 4px 0; }
 .list-block + .list-block, .list > .list-row + .list-row { border-top: 1px solid var(--border); }
 .list-row { display: flex; align-items: center; gap: 14px; padding: 14px 18px; }

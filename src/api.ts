@@ -50,6 +50,10 @@ export type ProductStatus = "available" | "in-development" | "no-platform-build"
 
 export interface ProductView {
   id: string; name: string; tagline: string; description: string; glyph: string | null; repo: string | null;
+  /** Official product icon bundled with CYW (see components/productIcons.ts). */
+  icon: string | null;
+  /** Name / tagline / description in other languages (`en`, `zh-CN`); the top-level texts are zh-TW. */
+  i18n: Record<string, { name?: string | null; tagline?: string | null; description?: string | null }>;
   status: ProductStatus; channel: Channel; releases: ReleaseView[]; latest: ReleaseView | null;
   installed: InstalledApp | null; update: ReleaseView | null; warning: string | null;
   fetchedAt: number | null; source: string | null; signing: boolean;
@@ -373,3 +377,13 @@ export const isRateLimited = (e: unknown) => errText(e).includes("秒後再試")
 /** The server asked for a fresh step-up (403 step_up_required). */
 export const isStepUpRequired = (e: unknown) => errText(e).includes("step_up_required");
 export const isLocalBase = (b: string | null | undefined) => !!b && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/?$/.test(b);
+
+/** The product's texts in the system language (exact tag, then its language, else the zh-TW originals). */
+export function localized(p: Pick<ProductView, "name" | "tagline" | "description" | "i18n">, lang: string = navigator.language || "zh-TW") {
+  const keys = Object.keys(p.i18n || {});
+  const base = lang.split(/[-_]/)[0].toLowerCase();
+  const k = keys.find((x) => x.toLowerCase() === lang.toLowerCase()) ?? keys.find((x) => x.toLowerCase() === base);
+  // Traditional Chinese locales keep the originals even though `zh` alone would match `zh-CN`
+  const t = k && !/^zh-(tw|hk|mo|hant)/i.test(lang) ? p.i18n[k] : undefined;
+  return { name: t?.name || p.name, tagline: t?.tagline || p.tagline, description: t?.description || p.description };
+}
