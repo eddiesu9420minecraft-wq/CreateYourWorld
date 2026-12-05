@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 
+#[path = "../../cyw-core/tests/fixtures/v013_types.rs"]
+mod v013;
+
 const CYW: &str = env!("CARGO_BIN_EXE_cyw");
 const PRODUCT: &str = "CywTestApp";
 const SHARE_MIN: usize = 256 * 1024;
@@ -185,7 +188,7 @@ impl Env {
         Self { root, data, catalog, releases, app_data }
     }
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(CYW)
+        let o = Command::new(CYW)
             .args(args)
             .env("PIKARA_CYW_DATA_DIR", &self.data)
             .env("PIKARA_CYW_ENV_KEY", format!(r"Software\PikaraCYWTest\Mv-{}", std::process::id()))
@@ -198,7 +201,10 @@ impl Env {
             .env_remove("GITHUB_TOKEN")
             .current_dir(&self.root)
             .output()
-            .unwrap()
+            .unwrap();
+        // whatever the command did, CYW 0.1.3 must still read both files and see every app and version
+        v013::check_files(&self.data);
+        o
     }
     fn ok(&self, args: &[&str]) -> serde_json::Value {
         let mut a = vec!["--json"];
@@ -475,7 +481,7 @@ fn network_real_studio_versions_side_by_side() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     let run = |args: &[&str]| {
-        Command::new(CYW)
+        let o = Command::new(CYW)
             .args(args)
             .env("PIKARA_CYW_DATA_DIR", root.join("data"))
             .env("PIKARA_CYW_ENV_KEY", format!(r"Software\PikaraCYWTest\MvNet-{}", std::process::id()))
@@ -485,7 +491,9 @@ fn network_real_studio_versions_side_by_side() {
             .env("CYW_LANG", "en")
             .current_dir(&root)
             .output()
-            .unwrap()
+            .unwrap();
+        v013::check_files(&root.join("data"));
+        o
     };
     let ok = |args: &[&str]| {
         let mut a = vec!["--json"];
@@ -581,13 +589,15 @@ fn test_feed_installs_and_updates_a_bundled_product_to_its_rc() {
     std::fs::write(feed.join("catalog.json"), serde_json::to_vec(&serde_json::json!([studio])).unwrap()).unwrap();
 
     let run = |args: &[&str]| {
-        Command::new(CYW).args(args)
+        let o = Command::new(CYW).args(args)
             .env("PIKARA_CYW_DATA_DIR", root.join("data"))
             .env("PIKARA_CYW_ENV_KEY", format!(r"Software\PikaraCYWTest\Feed-{}", std::process::id()))
             .env("PIKARA_CYW_TEST_FEED", &feed)
             .env("CYW_FIXTURE_DATA", root.join("studio-data"))
             .env_remove("PIKARA_CYW_TEST_CATALOG").env_remove("PIKARA_CYW_TEST_RELEASES")
-            .env("NO_COLOR", "1").env("CYW_LANG", "en").current_dir(&root).output().unwrap()
+            .env("NO_COLOR", "1").env("CYW_LANG", "en").current_dir(&root).output().unwrap();
+        v013::check_files(&root.join("data"));
+        o
     };
     let ok = |args: &[&str]| {
         let mut a = vec!["--json"];

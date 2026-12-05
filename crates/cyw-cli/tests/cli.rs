@@ -5,6 +5,9 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
+#[path = "../../cyw-core/tests/fixtures/v013_types.rs"]
+mod v013;
+
 const CYW: &str = env!("CARGO_BIN_EXE_cyw");
 
 struct Env {
@@ -19,7 +22,7 @@ impl Env {
         Self { dir }
     }
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(CYW)
+        let o = Command::new(CYW)
             .args(args)
             .env("PIKARA_CYW_DATA_DIR", &self.dir)
             .env("PIKARA_CYW_ENV_KEY", format!(r"Software\PikaraCYWTest\It-{}", std::process::id()))
@@ -27,7 +30,9 @@ impl Env {
             .env("CYW_LANG", "en")
             .current_dir(&self.dir)
             .output()
-            .unwrap()
+            .unwrap();
+        v013::check_files(&self.dir);
+        o
     }
 }
 
@@ -248,4 +253,89 @@ fn cyw_itself_is_only_updated_through_cyw_self() {
     let l = json(&e.run(&["--json", "list", "software"]));
     assert!(l["software"].as_array().unwrap().iter().all(|r| !r["package"].as_str().unwrap().to_ascii_lowercase().contains("createyourworld")));
     assert!(!e.dir.join("downloads.json").exists() || !std::fs::read_to_string(e.dir.join("downloads.json")).unwrap().contains("self-update"));
+}
+
+/// Recursive listing (path, size, modified time) of a folder.
+fn snapshot(dir: &std::path::Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                stack.push(e.path());
+            }
+            out.push((e.path(), if m.is_dir() { 0 } else { m.len() }, m.modified().ok()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The debug `cyw` refuses every run that would use the real CYW data, and a run with an isolated folder creates
+/// nothing in it. The "real" folder here is a FAKE one in a temp folder (`PIKARA_CYW_TEST_REAL_DIR`, debug builds
+/// only); the user's real folder is never used.
+#[test]
+fn debug_cyw_refuses_the_real_data_folder_and_never_writes_to_it() {
+    let root = std::env::temp_dir().join(format!("cyw-it-realguard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let fake = root.join("LocalAppData").join("com.pikara.cyw");
+    std::fs::create_dir_all(fake.join("apps").join("runx").join("v0.1.0-alpha")).unwrap();
+    std::fs::write(fake.join("installed.json"), br#"{"apps":{}}"#).unwrap();
+    std::fs::write(fake.join("settings.json"), br#"{"channels":{"runx":"alpha"}}"#).unwrap();
+    let mut before = snapshot(&root.join("LocalAppData"));
+    loop {
+        // settle: NTFS may update a folder's time shortly after the files in it were written
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let now = snapshot(&root.join("LocalAppData"));
+        if now == before {
+            break;
+        }
+        before = now;
+    }
+    let run = |data: Option<&std::path::Path>, args: &[&str]| {
+        let mut c = Command::new(CYW);
+        c.args(args)
+            .env("PIKARA_CYW_TEST_REAL_DIR", &fake)
+            .env("PIKARA_CYW_ENV_KEY", format!(r"Software\PikaraCYWTest\Guard-{}", std::process::id()))
+            .env("NO_COLOR", "1")
+            .env("CYW_LANG", "en")
+            .env_remove("PIKARA_CYW_DATA_DIR")
+            .current_dir(&root);
+        if let Some(d) = data {
+            c.env("PIKARA_CYW_DATA_DIR", d);
+        }
+        c.output().unwrap()
+    };
+    let text = |o: &Output| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+
+    // no isolated folder: a debug build refuses before touching anything
+    let o = run(None, &["--json", "list", "installed"]);
+    assert!(!o.status.success() && text(&o).contains("PIKARA_CYW_DATA_DIR"), "{}", text(&o));
+    // the real folder itself, inside it, other spellings of it, a junction to it
+    let mut bad = vec![fake.clone(), fake.join("apps"), fake.join("x").join(".."), root.join("LocalAppData")];
+    if cfg!(windows) {
+        bad.push(PathBuf::from(fake.to_string_lossy().to_uppercase()));
+        let link = root.join("link");
+        let made = Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&fake).output().map(|o| o.status.success()).unwrap_or(false);
+        assert!(made, "junction");
+        bad.push(link.clone());
+        bad.push(link.join("sub"));
+    }
+    for b in &bad {
+        let o = run(Some(b), &["--json", "list", "installed"]);
+        assert!(!o.status.success() && text(&o).contains("Refusing to start"), "{}: {}", b.display(), text(&o));
+    }
+    // an isolated folder works, and writes only there
+    let iso = root.join("isolated");
+    for args in [&["--json", "list", "installed"][..], &["--json", "mode", "ce"], &["--json", "mode", "official"]] {
+        let o = run(Some(&iso), args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+    }
+    v013::check_files(&iso);
+    if cfg!(windows) {
+        let _ = std::fs::remove_dir(root.join("link")); // the junction only, never its target
+    }
+    assert_eq!(snapshot(&root.join("LocalAppData")), before, "nothing created or changed in the (fake) real folder");
+    let _ = std::fs::remove_dir_all(&root);
 }

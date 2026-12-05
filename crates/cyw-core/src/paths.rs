@@ -25,6 +25,14 @@ impl Paths {
     pub fn resolve() -> anyhow::Result<Self> {
         let real = real_dirs()?;
         let isolated = std::env::var_os("PIKARA_CYW_DATA_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+        // Debug builds only: integration tests name a FAKE "real" folder (in a temp folder) so they can check that a
+        // run refuses it and never writes into it, without going near the user's real one. The real folder is
+        // still refused as well.
+        #[cfg(debug_assertions)]
+        if let (Some(fake), Some(iso), Some(why)) = (std::env::var_os("PIKARA_CYW_TEST_REAL_DIR").filter(|d| !d.is_empty()), &isolated, test_mode()) {
+            let fake = PathBuf::from(fake);
+            guard(iso, &RealDirs { cache: fake.join("cache"), data: fake }, why)?;
+        }
         Self::resolve_with(isolated, real, test_mode())
     }
 

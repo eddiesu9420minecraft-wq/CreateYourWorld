@@ -883,6 +883,23 @@ pub fn run() {
     // (or receives hand-offs from) the user's real CYW.
     // Otherwise single-instance must be registered first: a second process forwards its arguments here and exits.
     let isolated = std::env::var_os("PIKARA_CYW_DATA_DIR").is_some_and(|d| !d.is_empty());
+    // Debug / test runs: check the data folder before anything else starts (single-instance hand-off, WebView,
+    // splash), so a run that would use the real CYW data exits without touching it.
+    let resolved = paths::Paths::resolve();
+    if let (Some(_), Err(e)) = (paths::test_mode(), &resolved) {
+        eprintln!("[cyw] {e}");
+        std::process::exit(2);
+    }
+    if isolated {
+        // WebView2 otherwise keeps its profile in the real %LOCALAPPDATA%\com.pikara.cyw\EBWebView
+        if let (Ok(p), None) = (&resolved, std::env::var_os("WEBVIEW2_USER_DATA_FOLDER")) {
+            // SAFETY: set before any thread is started (first thing in `run`)
+            #[allow(unused_unsafe)]
+            unsafe {
+                std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", p.data.join("EBWebView"));
+            }
+        }
+    }
     let mut builder = tauri::Builder::default();
     if !isolated {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {

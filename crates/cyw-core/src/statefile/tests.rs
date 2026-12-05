@@ -2,126 +2,8 @@ use super::*;
 use crate::hub::Core;
 use crate::paths::Paths;
 
-/// The serde types CYW v0.1.3-alpha uses to read its files, copied from the v0.1.3-alpha tag
-/// (`src-tauri/src/install.rs`, `settings.rs`, `verify.rs`, `github.rs`), together with its reader: the whole file
-/// must parse or CYW 0.1.3 moves it aside as corrupt (`util::load_json`), and an app is found by its exact
-/// catalog id (`pikara-science-studio`, `runx`).
-mod v013 {
-    use serde::{Deserialize, Serialize};
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "lowercase")]
-    pub enum Channel {
-        #[default]
-        Stable,
-        Beta,
-        Alpha,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "lowercase")]
-    pub enum UpdateMode {
-        Auto,
-        #[default]
-        Notify,
-        Manual,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "lowercase")]
-    pub enum UiMotion {
-        #[default]
-        System,
-        On,
-        Off,
-    }
-
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "camelCase", default)]
-    pub struct Settings {
-        pub max_concurrent_downloads: u8,
-        pub keep_previous_versions: u8,
-        pub launch_after_install: bool,
-        pub default_channel: Channel,
-        pub channels: BTreeMap<String, Channel>,
-        pub self_update_mode: UpdateMode,
-        pub apps_update_mode: UpdateMode,
-        pub ui_motion: UiMotion,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "kebab-case")]
-    pub enum CheckStatus {
-        Passed,
-        Failed,
-        #[default]
-        NotAvailable,
-        NotConfigured,
-    }
-
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "camelCase")]
-    pub struct Check {
-        pub status: CheckStatus,
-        pub detail: String,
-    }
-
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-    #[serde(rename_all = "camelCase")]
-    pub struct VerifyReport {
-        pub sha256: String,
-        pub github_digest: Check,
-        pub checksum_file: Check,
-        pub signature: Check,
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "kebab-case")]
-    pub enum InstallKind {
-        Portable,
-        Nsis,
-        Dmg,
-        AppTar,
-        AppImage,
-        Archive,
-    }
-
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct InstalledVersion {
-        pub tag: String,
-        pub dir: PathBuf,
-        pub launch: PathBuf,
-        pub kind: InstallKind,
-        pub asset_name: String,
-        pub size: u64,
-        pub verification: VerifyReport,
-        pub installed_at: u64,
-    }
-
-    #[derive(Debug, Clone, Serialize, Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    pub struct InstalledApp {
-        pub product_id: String,
-        pub current: String,
-        pub versions: Vec<InstalledVersion>,
-        #[serde(default)]
-        pub on_path: bool,
-    }
-
-    #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-    pub struct InstalledDb {
-        #[serde(default)]
-        pub apps: BTreeMap<String, InstalledApp>,
-    }
-
-    /// CYW 0.1.3 reads a file only if all of it parses.
-    pub fn read<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> T {
-        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap_or_else(|e| panic!("CYW 0.1.3 would move {} aside as corrupt: {e}", path.display()))
-    }
-}
+#[path = "../../tests/fixtures/v013_types.rs"]
+mod v013;
 
 fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("cyw-statefile-{name}-{}", std::process::id()));
@@ -348,4 +230,128 @@ fn load_state_fails_closed_when_the_migration_cannot_be_backed_up() {
     assert_eq!(std::fs::read(data.join("installed.json")).unwrap(), inst);
     assert_eq!(std::fs::read(data.join("settings.json")).unwrap(), set);
     let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Every installed.json / settings.json this version writes must be readable by CYW 0.1.3 without losing an app
+/// or a version, whatever it contains: every install kind, every channel (including nightly, unknown to 0.1.3),
+/// CE apps, pinned / kept / accepted / shared versions, every settings value.
+#[test]
+fn every_file_this_version_writes_is_readable_by_cyw_013() {
+    use crate::github::Channel;
+    use crate::install::{InstallKind, InstalledVersion};
+    let c = crate::catalog::load();
+    let data = tmp("allwrites");
+    let kinds = [InstallKind::Portable, InstallKind::Nsis, InstallKind::Dmg, InstallKind::AppTar, InstallKind::AppImage, InstallKind::Archive];
+    let channels = [Channel::Stable, Channel::Beta, Channel::Alpha, Channel::Nightly];
+    let mut db = InstalledDb { schema: crate::install::DB_SCHEMA, ..Default::default() };
+    let ids: Vec<String> = c.iter().map(|p| p.id.clone()).chain(["ce:alice/Hello".to_string(), "UnknownToThisCatalog".to_string()]).collect();
+    for (n, id) in ids.iter().enumerate() {
+        let versions: Vec<InstalledVersion> = (0..kinds.len())
+            .map(|i| InstalledVersion {
+                tag: format!("v{n}.{i}.0-nightly.{i}"),
+                dir: data.join("apps").join(n.to_string()).join(i.to_string()),
+                launch: data.join("apps").join(n.to_string()).join(i.to_string()).join("x.exe"),
+                kind: kinds[(i + n) % kinds.len()],
+                channel: Some(channels[i % channels.len()]),
+                keep: i % 2 == 0,
+                accepted: i % 3 == 0,
+                shared: vec!["ab".repeat(32)],
+                data_compat: Some(format!("schema:{i}")),
+                notes: Some("說明\n- 修正".into()),
+                ..Default::default()
+            })
+            .collect();
+        let source = if id.starts_with("ce:") { crate::source::Source::Ce } else { crate::source::Source::Official };
+        db.apps.insert(id.clone(), InstalledApp { product_id: id.clone(), current: versions[1].tag.clone(), default_pinned: n % 2 == 0, on_path: n % 2 == 1, source, versions, ..Default::default() });
+    }
+    let expect_apps = db.apps.len();
+    let expect_versions: usize = db.apps.values().map(|a| a.versions.len()).sum();
+    save_installed(&data.join("installed.json"), &db, &c).unwrap();
+    assert_eq!(v013::check_files(&data), (expect_apps, expect_versions));
+    let on_disk: v013::InstalledDb = v013::read(&data.join("installed.json"));
+    assert!(on_disk.apps.contains_key("pikara-science-studio") && on_disk.apps.contains_key("runx"), "0.1.3 ids for its products");
+    for ch in channels {
+        let mut s = Settings { default_channel: ch, mode: crate::source::Mode::Ce, ce_download_stats: true, ..Default::default() };
+        for (i, id) in ids.iter().enumerate() {
+            s.channels.insert(id.clone(), channels[i % channels.len()]);
+            s.data_policies.insert(id.clone(), Default::default());
+        }
+        s.extra.insert("fromTheFuture".into(), serde_json::json!([1, 2]));
+        save_settings(&data.join("settings.json"), &s, &c).unwrap();
+        let old: v013::Settings = v013::read(&data.join("settings.json"));
+        assert_eq!(old.default_channel, if ch == Channel::Nightly { v013::Channel::Alpha } else { serde_json::from_value(serde_json::to_value(ch).unwrap()).unwrap() });
+        // and this version reads back exactly what it wrote
+        let (mut back, _) = load_settings(&data.join("settings.json"));
+        crate::ids::migrate_settings(&mut back, &c);
+        assert_eq!(back.default_channel, ch);
+        assert_eq!(back.channels, s.channels);
+        assert_eq!(back.extra, s.extra);
+    }
+    let (mut back, _) = load_installed(&data.join("installed.json"));
+    crate::ids::migrate_db(&mut back, &c);
+    assert_eq!(back.apps.keys().collect::<Vec<_>>(), db.apps.keys().collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// Recursive listing (path, size, modified time) of a folder.
+fn snapshot(dir: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let m = e.metadata().unwrap();
+            if m.is_dir() {
+                stack.push(e.path());
+            }
+            out.push((e.path(), if m.is_dir() { 0 } else { m.len() }, m.modified().ok()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A snapshot that no longer changes (NTFS may update a folder's time shortly after the files in it were written).
+fn settled_snapshot(dir: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let mut last = snapshot(dir);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let now = snapshot(dir);
+        if now == last {
+            return now;
+        }
+        last = now;
+    }
+}
+
+/// A test-mode run with an isolated data folder derives every location from it (apps, bin, locks, downloads,
+/// cli-jobs, cache, runtimes, backups, self-update) and creates nothing in the (fake) real folder.
+#[test]
+fn test_mode_run_creates_nothing_in_the_real_folder() {
+    let root = tmp("noreal");
+    // a fake %LOCALAPPDATA%\com.pikara.cyw holding a CYW 0.1.3 install (never the real one)
+    let real = crate::paths::RealDirs { data: root.join("LocalAppData").join(crate::paths::IDENTIFIER), cache: root.join("LocalAppData").join(crate::paths::IDENTIFIER).join("cache") };
+    std::fs::create_dir_all(real.data.join("apps").join("runx").join("v0.1.0-alpha")).unwrap();
+    write_fixture(&real.data);
+    let before = settled_snapshot(&root.join("LocalAppData"));
+
+    let iso = root.join("isolated");
+    let paths = Paths::resolve_with(Some(iso.clone()), real.clone(), Some("單元測試")).unwrap();
+    for p in [&paths.data, &paths.apps, &paths.cache, &paths.downloads, &paths.runtimes, &crate::cli_path::bin_dir(&paths), &paths.installed_file(), &paths.settings_file(), &paths.jobs_file()] {
+        assert!(p.starts_with(&iso), "{} must be inside the isolated folder", p.display());
+    }
+    paths.ensure().unwrap();
+    write_fixture(&iso);
+    let core = Core::new_cli(paths.clone()).unwrap();
+    core.load_state().unwrap();
+    core.modify_settings(|s| s.keep_previous_versions = 3).unwrap();
+    core.modify_installed(|_| Ok(())).unwrap();
+    let _lock = crate::lock::state(&paths).unwrap();
+    let _ = crate::cli_path::sync(&paths, &core.catalog, &core.installed.lock().unwrap().clone());
+    drop(_lock);
+    drop(core);
+
+    assert_eq!(snapshot(&root.join("LocalAppData")), before, "nothing created or changed in the real folder");
+    assert!(iso.join("backups").is_dir(), "migration backup in the isolated folder");
+    assert!(iso.join(".state.lock").is_file(), "state lock in the isolated folder");
+    let _ = std::fs::remove_dir_all(&root);
 }

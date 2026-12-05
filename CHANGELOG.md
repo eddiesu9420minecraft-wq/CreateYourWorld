@@ -26,7 +26,9 @@ All notable changes to Create Your World. Versions follow SemVer; `-alpha` build
 - **Real-data guard.** Debug builds, `test-feed` builds and runs with a test variable (`PIKARA_CYW_TEST_*`) refuse to
   start unless `PIKARA_CYW_DATA_DIR` names a separate folder, and refuse a folder that is, contains or is inside the
   real CYW data or cache folder (absolute, case-insensitive on Windows, junctions / symlinks resolved). Such runs also
-  never change the real user PATH (`PIKARA_CYW_ENV_KEY` required on Windows).
+  never change the real user PATH (`PIKARA_CYW_ENV_KEY` required on Windows). The GUI checks this before anything
+  else starts, and an isolated GUI keeps its WebView2 profile inside the isolated folder (before, it went to the
+  real `%LOCALAPPDATA%\com.pikara.cyw\EBWebView`).
 - **installed.json / settings.json stay readable by CYW 0.1.x.** Records keep the identifiers CYW 0.1.x uses
   (`pikara-science-studio`, `runx`) on disk and are mapped to the current ones in memory; a `nightly` channel
   choice is stored under separate keys that CYW 0.1.x ignores. Earlier, the first start of 0.2 re-keyed the records
