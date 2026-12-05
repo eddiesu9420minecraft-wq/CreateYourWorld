@@ -57,12 +57,15 @@ Check "installed 0.1.3-alpha" ((Ver $exe) -eq "0.1.3-alpha") (Ver $exe)
 Check "installer layout (uninstall.exe)" (Test-Path (Join-Path $app "uninstall.exe")) $app
 
 # ---- data written by 0.1.3: a legacy installed.json + settings (auto self-update) ----------------------
-$studio = Join-Path $data "apps\PikaraScienceStudio\v0.3.3"
+# 0.1.3 records Studio under its 0.1.x id `pikara-science-studio` (key, productId and folder). 0.2.0 keeps that id on
+# disk (mapped to `PikaraScienceStudio` in memory only), so the checks below read the same key.
+$sid = "pikara-science-studio"
+$studio = Join-Path $data "apps\$sid\v0.3.3"
 New-Item -ItemType Directory -Force $studio | Out-Null
 Copy-Item $exe (Join-Path $studio "PikaraScienceStudio.exe")
 function Rec($tag, $dir) { @{ tag = $tag; dir = $dir; launch = (Join-Path $dir "PikaraScienceStudio.exe"); kind = "portable"; assetName = "PikaraScienceStudio.exe"; size = 1; installedAt = 1
   verification = @{ sha256 = "00"; githubDigest = @{ status = "passed"; detail = "" }; checksumFile = @{ status = "passed"; detail = "" }; signature = @{ status = "not-configured"; detail = "" } } } }
-@{ apps = @{ PikaraScienceStudio = @{ productId = "PikaraScienceStudio"; current = "v0.3.3"; onPath = $false; versions = @((Rec "v0.3.3" $studio)) } } } |
+@{ apps = @{ $sid = @{ productId = $sid; current = "v0.3.3"; onPath = $false; versions = @((Rec "v0.3.3" $studio)) } } } |
   ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 (Join-Path $data "installed.json")
 '{"selfUpdateMode":"auto","appsUpdateMode":"manual","keepPreviousVersions":2}' | Set-Content -Encoding utf8 (Join-Path $data "settings.json")
 
@@ -121,7 +124,7 @@ $li | Set-Content -Encoding utf8 (Join-Path $Evidence "B-list-installed.json")
 $row = ($li | ConvertFrom-Json).installed | Where-Object { $_.package -eq "PikaraScienceStudio" }
 Check "0.2.0 reads 0.1.3 data: product + default kept" ($row -and $row.default -eq "v0.3.3") (Short $li)
 $db = Json (Join-Path $data "installed.json")
-Check "installed.json migrated in place (schema 2, folder unchanged)" ($db.schema -eq 2 -and $db.apps.PikaraScienceStudio.versions[0].dir -eq $studio) "schema=$($db.schema)"
+Check "installed.json migrated in place (schema 2, folder unchanged)" ($db.schema -eq 2 -and $db.apps.$sid.versions[0].dir -eq $studio) "schema=$($db.schema)"
 $st = Json (Join-Path $data "settings.json")
 Check "settings kept" ($st.selfUpdateMode -eq "auto" -and $st.keepPreviousVersions -eq 2) "selfUpdateMode=$($st.selfUpdateMode)"
 $sv = & $cyw --json versions CreateYourWorld | Out-String
@@ -142,19 +145,22 @@ Check "C-rollback: reinstalled 0.1.3-alpha" ((Ver $exe) -eq "0.1.3-alpha") (Ver 
 # a record whose program is missing: 0.1.3 drops it and rewrites installed.json at startup — only possible if it parsed
 # the 0.2.0-format file (a parse failure would load an empty list and write that instead)
 $db = Json (Join-Path $data "installed.json")
-$db.apps.PikaraScienceStudio.versions = @($db.apps.PikaraScienceStudio.versions) + @((Rec "v0.0.1" (Join-Path $data "apps\PikaraScienceStudio\missing")))
+$db.apps.$sid.versions = @($db.apps.$sid.versions) + @((Rec "v0.0.1" (Join-Path $data "apps\$sid\missing")))
 $db | ConvertTo-Json -Depth 10 | Set-Content -Encoding utf8 (Join-Path $data "installed.json")
 $p = Start-Process $exe -PassThru
 $t0 = Get-Date
-do { Start-Sleep 2; $after = Json (Join-Path $data "installed.json") } until (-not ($after.apps.PikaraScienceStudio.versions | Where-Object { $_.tag -eq "v0.0.1" }) -or ((Get-Date) - $t0).TotalSeconds -gt 90)
+do { Start-Sleep 2; $after = Json (Join-Path $data "installed.json") } until (-not ($after.apps.$sid.versions | Where-Object { $_.tag -eq "v0.0.1" }) -or ((Get-Date) - $t0).TotalSeconds -gt 90)
 $p.Refresh()
 Copy-Item (Join-Path $data "installed.json") (Join-Path $Evidence "C-installed-after-0.1.3.json")
-$kept = $after.apps.PikaraScienceStudio
+$kept = $after.apps.$sid
 Check "C-rollback: 0.1.3 starts and reads the 0.2.0-format data" ((-not $p.HasExited) -and $kept.current -eq "v0.3.3" -and @($kept.versions).Count -eq 1) "running=$(-not $p.HasExited) current=$($kept.current) versions=$(@($kept.versions).Count)"
 StopAll
 
 $report.finished = (Get-Date).ToUniversalTime().ToString("o")
 $report | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $Evidence "report.json")
 $failed = @($report.checks | Where-Object { -not $_.pass }).Count
+# a check whose expression throws (e.g. a missing key) never reaches Check: count them so none can vanish silently
+$expected = 21
+if ($report.checks.Count -ne $expected) { Write-Host "FAIL only $($report.checks.Count) of $expected checks ran"; $failed++ }
 Write-Host "$($report.checks.Count - $failed)/$($report.checks.Count) upgrade checks passed"
 if ($failed) { exit 1 }
