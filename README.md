@@ -6,6 +6,25 @@ Pikara 全家桶的官方軟體管理中心。永遠免費、無訂閱、無付�
 
 技術：Rust + Tauri 2、React + TypeScript、Vite。架構分成三層：`crates/cyw-core`（下載、驗證、安裝、更新、PATH、外掛；不依賴視窗）、命令列 `cyw`（`crates/cyw-cli`）與 Tauri 視窗（`src-tauri` + `src`）。視窗與命令列共用同一個核心、資料庫與安裝資料夾；路徑依作業系統決定，沒有硬編碼的 Windows 路徑。
 
+## 官方軟體
+
+| 產品 | 說明 | 平台 | 簽章 |
+|---|---|---|---|
+| Pikara Science Studio | AI 科學影片製作工作台 | Windows x64、macOS、Linux（CLI） | SHA-256 |
+| runX | 原創程式語言與 AOT 原生編譯器（開發工具） | Windows x64、macOS、Linux x64 | Pikara minisign + SHA-256 |
+| **RunLlama** | 本機 AI 模型管理器（GGUF／llama.cpp）；永久免費、MIT | **只有 Windows x64**（其他平台顯示「此平台尚無版本」，不提供安裝） | Pikara minisign + SHA256SUMS（必須）+ GitHub digest |
+
+### RunLlama
+
+- 來源：[GitHub Releases](https://github.com/eddiesu9420minecraft-wq/RunLlama/releases)，安裝檔 `RunLlama_<版本>_x64-setup.exe`（Tauri NSIS）。預設頻道 Alpha，也可選 Beta、Stable。
+- 驗證：GitHub digest、`SHA256SUMS.txt`（**必須**，缺少就拒絕安裝）、`<安裝檔>.sig`（Pikara 發布金鑰 `13216449EEB947A5`）。任何一項失敗就刪除下載檔，不會安裝。
+- 安裝：每個版本以靜默模式安裝到 CYW 自己的版本資料夾（`apps/RunLlama/<tag>`），不覆蓋其他版本。安裝成功後立即刪除下載暫存檔。
+- 更新與清理：新版本安裝後先**不刪任何舊版**；由 CYW 啟動新版本，且新版本在 8 秒後仍正常執行，才算「驗收通過」。通過後依 `keepPreviousVersions` 清理過期版本，但**至少保留上一個可用（已驗收）的版本**供 `cyw rollback RunLlama` 回復。新版本若啟動失敗，舊版本全部保留。
+- `ssd://` 與資料：RunLlama 的模型、聊天紀錄、設定與 AutoTune 結果都在它自己的 `ssd://` 儲存位置（預設 `%APPDATA%\RunLlama`，可在 RunLlama 內搬到其他磁碟）。CYW 不複製、不搬移、也不重複下載任何 GGUF；預設所有頻道共用同一份資料，所以更新、回復與解除安裝都不會影響資料。只有使用者自己要求時（`cyw run RunLlama@<版本> --data isolated`），CYW 才會用 `RUNLLAMA_STORAGE_BASE` 給該版本一個獨立的儲存位置；在那個位置裡 `ssd://` 一樣可以搬移。
+- 資料保護：不同資料格式（0.x 的每個 minor）之間，較舊的版本不會開啟較新版本已遷移的資料。
+- 解除安裝：`cyw remove RunLlama` 移除 CYW 安裝的所有版本，**保留**所有 RunLlama 資料。
+- Windows 限制：「應用程式與功能」與開始功能表捷徑每個產品只有一份，會指向最後安裝的版本。CYW 只對這一份登錄所指向的版本執行解除安裝程式；其他版本只刪除資料夾，避免誤刪新版本的登錄與捷徑。如果這台電腦另外自行安裝過 RunLlama，透過 CYW 安裝後，那份登錄與捷徑會改指向 CYW 安裝的版本。
+
 ## 命令列（cyw）
 
 ```powershell

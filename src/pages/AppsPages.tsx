@@ -1,11 +1,11 @@
-import { api, ACTIVE_STATES, formatBytes, formatDate, type ProductView } from "../api";
+import { api, ACTIVE_STATES, errText, formatBytes, formatDate, type CeStatus, type ProductView } from "../api";
 import { PikaraLogo } from "@pikara/splash";
 import { useStore } from "../store";
 import { ProductGlyph } from "../components/Icon";
-import { ProductActions, ProductCard } from "../components/Product";
+import { openVersions, ProductActions, ProductCard } from "../components/Product";
 import { Badge, Button, Empty, PageHeader, VerifyBadges, VerifyDetails, useConfirm } from "../components/ui";
 import type { Page } from "../App";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { SelfUpdateCard } from "../components/SelfUpdateCard";
 import { StaggerItem } from "../motion";
 
@@ -15,22 +15,48 @@ function matches(p: ProductView, q: string) {
   return [p.name, p.tagline, p.description].some((x) => x.toLowerCase().includes(s));
 }
 
+/** CE index state: the community catalog is only shown when its signature verified with the CE root key. */
+function CeIndexBanner() {
+  const { toast, refresh } = useStore();
+  const [st, setSt] = useState<CeStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.ceStatus().then(setSt).catch(() => {}); }, []);
+  const reload = async () => {
+    setBusy(true);
+    try { setSt(await api.ceRefresh()); await refresh(false); toast("ok", "已更新並驗證 CE 社群軟體庫"); }
+    catch (e) { toast("error", errText(e)); api.ceStatus().then(setSt).catch(() => {}); }
+    finally { setBusy(false); }
+  };
+  if (!st) return null;
+  return (
+    <div className={`callout small mt-16${st.loaded ? "" : " warn"}`}>
+      <div className="row gap-8">
+        <span className="grow">
+          {!st.rootConfigured ? "CE 平台根金鑰尚未設定：無法驗證社群軟體索引，因此不會顯示或安裝任何社群軟體。"
+            : st.loaded ? `社群軟體索引已驗證（序號 ${st.sequence}，${st.packages} 個軟體）。每個檔案安裝前都會驗證作者簽章。`
+            : st.error ?? "尚未取得社群軟體索引。"}
+        </span>
+        {st.rootConfigured && <Button small icon="refresh" disabled={busy} onClick={reload}>重新整理社群軟體庫</Button>}
+      </div>
+      {st.dropped.length > 0 && <div className="muted mt-8">已排除 {st.dropped.length} 個不符合規則的項目。</div>}
+    </div>
+  );
+}
+
 export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: string) => void }) {
-  const { products, jobs } = useStore();
+  const { products, jobs, settings } = useStore();
+  const ce = settings?.mode === "ce";
   const installed = products.filter((p) => p.installed).length;
   const updates = products.filter((p) => p.update).length;
   const active = jobs.filter((j) => ACTIVE_STATES.includes(j.state)).length;
-  const featured = products.filter((p) => p.status !== "in-development").slice(0, 3);
-  const recent = products
-    .flatMap((p) => p.releases.slice(0, 3).map((r) => ({ p, r })))
-    .sort((a, b) => (b.r.publishedAt ?? "").localeCompare(a.r.publishedAt ?? ""))
-    .slice(0, 6);
+  // the home page shows products, not versions: release lists live on each product's versions page
+  const featured = products.filter((p) => p.status !== "in-development" || p.installed).slice(0, 3);
 
   return (
     <div className="page">
       <section className="hero">
         <div className="hero-text">
-          <div className="hero-eyebrow">pikara 全家桶 · 官方軟體中心</div>
+          <div className="hero-eyebrow">{ce ? "CYW-CE 社群模式 · 第三方作者發布的軟體（非 Pikara 官方軟體）" : "pikara 全家桶 · 官方軟體中心"}</div>
           <h1 className="hero-title">Create Your World.</h1>
           <div className="hero-sub">Free Forever. <span className="muted">永遠免費 · 無訂閱 · 無付費解鎖 · 無強制廣告</span></div>
           <div className="row gap-8 mt-16">
@@ -40,6 +66,7 @@ export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: s
         </div>
         <PikaraLogo size={168} className="hero-logo" />
       </section>
+      {ce && <CeIndexBanner />}
 
       <div className="stats">
         {([["installed", installed, "已安裝"], ["updates", updates, "可更新"], ["downloads", active, "下載中"], ["apps", products.length, "產品"]] as const).map(([to, n, label], i) => (
@@ -55,23 +82,6 @@ export function HomePage({ go, onOpen }: { go: (p: Page) => void; onOpen: (id: s
         {featured.length === 0 && <Empty icon="apps" title="尚無已發布的產品" />}
       </div>
 
-      {recent.length > 0 && (
-        <>
-          <div className="section-title">最新發布</div>
-          <div className="card list">
-            {recent.map(({ p, r }) => (
-              <div className="list-row" key={`${p.id}-${r.tag}`}>
-                <ProductGlyph glyph={p.glyph} size={34} />
-                <div className="grow">
-                  <div><b>{p.name}</b> <span className="muted">{r.tag}</span> <Badge tone={r.channel === "stable" ? "ok" : "warn"}>{r.channel}</Badge></div>
-                  <div className="small muted">{formatDate(r.publishedAt)}{r.asset ? ` · ${formatBytes(r.asset.size)}` : " · 無此平台的檔案"}</div>
-                </div>
-                <Button kind="ghost" small onClick={() => onOpen(p.id)}>查看</Button>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
     </div>
   );
 }
@@ -95,7 +105,7 @@ export function AllAppsPage({ query, onOpen }: { query: string; onOpen: (id: str
   let n = 0;
   return (
     <div className="page">
-      <PageHeader title="所有應用程式" subtitle="版本與下載檔案均即時取自各產品的 GitHub Releases。" />
+      <PageHeader title="所有應用程式" subtitle="每個產品一張卡片；各版本（Stable、Beta、Alpha、Nightly）在「管理版本」中安裝、切換與移除。" />
       <div className="row gap-8 category-tabs" role="tablist" aria-label="分類">
         {CATEGORIES.map((c) => (
           <button key={c.id} role="tab" aria-selected={cat === c.id} className={`chip category-tab${cat === c.id ? " active" : ""}`} onClick={() => setCat(c.id)}>
@@ -121,7 +131,7 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
 
   const uninstall = async (p: ProductView) => {
     const ok = await ask(`解除安裝 ${p.name}？`, (
-      <>將刪除 {p.name} 的所有已安裝版本（{p.installed!.versions.map((v) => v.tag).join("、")}）。此動作無法復原；應用程式自己的使用者資料不在此目錄內，不會被刪除。</>
+      <>將刪除 {p.name} 的所有已安裝版本（{p.installed!.versions.map((v) => v.tag).join("、")}）。此動作無法復原；應用程式自己的使用者資料不在此目錄內，不會被刪除。只想移除其中一個版本請用「管理版本」。</>
     ), "解除安裝", true);
     if (ok) {
       await run(() => api.uninstall(p.id), `已解除安裝 ${p.name}`);
@@ -139,7 +149,7 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
   return (
     <div className="page">
       {element}
-      <PageHeader title="已安裝應用程式" subtitle="每個版本安裝在獨立目錄；更新失敗不會影響目前版本。" />
+      <PageHeader title="已安裝應用程式" subtitle="每個版本安裝在獨立目錄，可同時保留多個版本；更新不會覆蓋舊版本。" />
       {list.length === 0 ? (
         <Empty icon="installed" title="尚未安裝任何應用程式">到「所有應用程式」安裝第一個 Pikara 軟體。</Empty>
       ) : (
@@ -151,17 +161,18 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
             return (
               <div key={p.id} className="list-block">
                 <div className="list-row">
-                  <ProductGlyph glyph={p.glyph} size={44} />
+                  <ProductGlyph glyph={p.glyph} icon={p.icon} size={44} />
                   <div className="grow">
                     <div className="row gap-8 wrap">
                       <b>{p.name}</b>
-                      <span className="muted">{inst.current}</span>
+                      <span className="muted">預設 {inst.current}</span>
+                      {inst.versions.length > 1 && <Badge>{inst.versions.length} 個版本</Badge>}
                       {p.update && <Badge tone="gold">可更新至 {p.update.tag}</Badge>}
                     </div>
                     {cur && (
                       <div className="small muted">
                         安裝於 {formatDate(cur.installedAt)} · {cur.assetName} · {formatBytes(cur.size)}
-                        {previous.length > 0 && ` · 保留舊版 ${previous.map((v) => v.tag).join("、")}`}
+                        {previous.length > 0 && ` · 其他版本 ${previous.map((v) => v.tag).join("、")}`}
                       </div>
                     )}
                   </div>
@@ -176,7 +187,8 @@ export function InstalledPage({ query, onOpen }: { query: string; onOpen: (id: s
                     <VerifyBadges report={cur.verification} />
                     <VerifyDetails report={cur.verification} />
                     <div className="small muted mono">{cur.dir}</div>
-                    <Button kind="ghost" small onClick={() => onOpen(p.id)}>所有版本</Button>
+                    <Button kind="ghost" small onClick={() => openVersions(p.id)}>所有版本</Button>
+                    <Button kind="ghost" small onClick={() => onOpen(p.id)}>詳細資料</Button>
                   </div>
                 )}
               </div>
@@ -212,7 +224,7 @@ export function UpdatesPage({ onOpen }: { onOpen: (id: string) => void }) {
         <div className="card list">
           {list.map((p) => (
             <div key={p.id} className="list-row">
-              <ProductGlyph glyph={p.glyph} size={44} />
+              <ProductGlyph glyph={p.glyph} icon={p.icon} size={44} />
               <div className="grow">
                 <div><b>{p.name}</b> <span className="muted">{p.installed!.current} → </span><b className="gold">{p.update!.tag}</b></div>
                 <div className="small muted">{formatDate(p.update!.publishedAt)} · {p.update!.asset && formatBytes(p.update!.asset.size)} · {p.channel} 頻道</div>

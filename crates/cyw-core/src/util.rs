@@ -27,7 +27,7 @@ pub fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
     }
 }
 
-/// Atomic write: write to a temp file next to the target, then rename over it.
+/// Atomic write: write to a temp file next to the target, flush it to disk, then rename over it.
 pub fn save_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -35,8 +35,18 @@ pub fn save_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     // unique temp name: two processes never share a temp file
     let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     let data = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, data)?;
-    std::fs::rename(&tmp, path)
+    let r = (|| {
+        use std::io::Write as _;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&data)?;
+        f.sync_all()?; // flushed before the rename: a crash never leaves a truncated file in place
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// A `Command` that never flashes a console window on Windows.

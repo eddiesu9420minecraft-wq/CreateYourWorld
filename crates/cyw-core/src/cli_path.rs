@@ -119,6 +119,19 @@ fn same_dir(a: &str, b: &Path) -> bool {
     norm(a) == norm(&b.to_string_lossy())
 }
 
+/// A test / debug run (see `paths::test_mode`) never changes the user's real PATH: it must name a throwaway
+/// registry key in `PIKARA_CYW_ENV_KEY` (Windows), and on macOS / Linux it never touches `~/.local/bin`.
+fn refuse_real_path_in_test_mode() -> std::io::Result<()> {
+    #[cfg(unix)]
+    let isolated = false;
+    #[cfg(not(unix))]
+    let isolated = std::env::var_os("PIKARA_CYW_ENV_KEY").is_some_and(|k| !k.is_empty());
+    match crate::paths::test_mode() {
+        Some(why) if !isolated => Err(std::io::Error::other(format!("{why}不可修改使用者的正式 PATH（請設定 PIKARA_CYW_ENV_KEY 為測試用登錄機碼）"))),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(windows)]
 mod user_path {
     use super::same_dir;
@@ -126,12 +139,15 @@ mod user_path {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_EXPAND_SZ};
     use winreg::{RegKey, RegValue};
 
-    fn key_path() -> String {
-        std::env::var("PIKARA_CYW_ENV_KEY").ok().filter(|k| !k.is_empty()).unwrap_or_else(|| "Environment".into())
+    fn key_path() -> std::io::Result<String> {
+        match std::env::var("PIKARA_CYW_ENV_KEY").ok().filter(|k| !k.is_empty()) {
+            Some(k) => Ok(k),
+            None => super::refuse_real_path_in_test_mode().map(|_| "Environment".into()),
+        }
     }
 
     fn read() -> std::io::Result<(RegKey, Vec<String>)> {
-        let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(key_path(), KEY_READ | KEY_WRITE)?;
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(key_path()?, KEY_READ | KEY_WRITE)?;
         let cur: String = key.get_value("Path").unwrap_or_default();
         Ok((key, cur.split(';').filter(|s| !s.trim().is_empty()).map(String::from).collect()))
     }
@@ -219,6 +235,7 @@ mod user_path {
     }
 
     pub fn add(dir: &Path) -> std::io::Result<()> {
+        super::refuse_real_path_in_test_mode()?;
         let lb = local_bin().ok_or_else(|| std::io::Error::other("HOME is not set"))?;
         std::fs::create_dir_all(&lb)?;
         for (l, t) in links(dir) {
@@ -234,6 +251,7 @@ mod user_path {
     }
 
     pub fn remove(dir: &Path) -> std::io::Result<()> {
+        super::refuse_real_path_in_test_mode()?;
         let Some(lb) = local_bin() else { return Ok(()) };
         if let Ok(rd) = std::fs::read_dir(&lb) {
             for e in rd.flatten() {
@@ -282,10 +300,10 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let exe = dir.join(binary_name(&p).unwrap());
             std::fs::write(&exe, body).unwrap();
-            InstalledVersion { tag: tag.into(), dir, launch: exe, kind: InstallKind::Archive, asset_name: "t.zip".into(), size: 1, verification: VerifyReport::default(), installed_at: 0 }
+            InstalledVersion { tag: tag.into(), dir, launch: exe, kind: InstallKind::Archive, asset_name: "t.zip".into(), size: 1, verification: VerifyReport::default(), installed_at: 0, ..Default::default() }
         };
         let mut db = InstalledDb::default();
-        db.apps.insert("tool".into(), InstalledApp { product_id: "tool".into(), current: "v1".into(), versions: vec![mk("v1", b"one")], on_path: true });
+        db.apps.insert("tool".into(), InstalledApp { source: Default::default(), product_id: "tool".into(), current: "v1".into(), versions: vec![mk("v1", b"one")], on_path: true, ..Default::default() });
 
         assert!(sync(&paths, std::slice::from_ref(&p), &db).is_empty());
         let target = bin_dir(&paths).join(binary_name(&p).unwrap());

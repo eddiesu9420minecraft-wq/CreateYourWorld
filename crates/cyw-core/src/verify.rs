@@ -81,6 +81,15 @@ pub fn check_sums_file(actual: &str, sums: Option<&str>, file_name: &str) -> Che
     }
 }
 
+/// For products whose releases must publish a checksum file: a missing file (or a file that does not list the
+/// package) is a failure, not "not available".
+pub fn required(c: Check) -> Check {
+    match c.status {
+        CheckStatus::NotAvailable => Check::new(CheckStatus::Failed, format!("產品要求 SHA256SUMS，但{}", c.detail)),
+        _ => c,
+    }
+}
+
 /// Streaming SHA-256 + minisign check via Pikara Secure Network (file never loaded into RAM).
 pub fn verify_minisign(public_key: &str, signature: &str, file: &Path, expected_sha256: &str) -> anyhow::Result<()> {
     pikara_secure::artifact::verify_file(file, expected_sha256, signature, public_key)?;
@@ -97,5 +106,17 @@ mod tests {
         assert!(find_in_sums(text, "bad").is_none());
         assert_eq!(check_github_digest("ab", Some("sha256:AB")).status, CheckStatus::Passed);
         assert_eq!(check_github_digest("ab", Some("sha256:cd")).status, CheckStatus::Failed);
+    }
+
+    #[test]
+    fn required_checksum_file() {
+        let h = "3983f4e6cfa5a41e7d6f47c2f295d44e9a595f8b6773bcd293ee0dd369c69530";
+        let n = "RunLlama_0.2.0-alpha_x64-setup.exe";
+        let sums = format!("{h}  {n}\n");
+        assert_eq!(required(check_sums_file(h, Some(&sums), n)).status, CheckStatus::Passed);
+        assert_eq!(required(check_sums_file(h, None, n)).status, CheckStatus::Failed);
+        assert_eq!(required(check_sums_file(h, Some(&sums), "Other.exe")).status, CheckStatus::Failed);
+        let bad = "0000000000000000000000000000000000000000000000000000000000000000";
+        assert_eq!(required(check_sums_file(bad, Some(&sums), n)).status, CheckStatus::Failed);
     }
 }

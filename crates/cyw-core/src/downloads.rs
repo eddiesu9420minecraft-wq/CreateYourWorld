@@ -69,12 +69,42 @@ pub struct JobInfo {
     pub expected_sha256: Option<String>,
     #[serde(default)]
     pub signature: Option<String>,
+    /// Source of the package, fixed when the job is created. Verification and installation use this,
+    /// never the UI mode at the time the job runs.
+    #[serde(default)]
+    pub source: crate::source::Source,
+    /// CE only: the reviewed author key the artifact must be signed with (from the verified index at enqueue).
+    #[serde(default)]
+    pub signer_key: Option<String>,
+    /// `None`: the new version becomes the default unless the user pinned another one (updates).
+    /// `Some(true)`: always. `Some(false)`: only if the product has no version yet (install alongside).
+    #[serde(default)]
+    pub make_default: Option<bool>,
+    /// Installed on purpose: exempt from automatic retention.
+    #[serde(default)]
+    pub keep: bool,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// Data schema declared by the release notes, if any.
+    #[serde(default)]
+    pub data_schema: Option<u32>,
+    #[serde(default)]
+    pub channel: Option<crate::github::Channel>,
 }
 
-struct Slot {
-    info: JobInfo,
+/// How a queued install treats the versions already installed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnqueueOpts {
+    pub make_default: Option<bool>,
+    pub keep: bool,
+}
+
+pub(crate) struct Slot {
+    pub(crate) info: JobInfo,
     ctrl: Arc<AtomicU8>,
-    running: bool,
+    pub(crate) running: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -89,7 +119,7 @@ pub struct DownloadManager {
     store: PathBuf,
 }
 
-enum End {
+pub(crate) enum End {
     Paused,
     Canceled,
     Failed(String),
@@ -111,7 +141,13 @@ impl DownloadManager {
         let p: Persisted = load_json(&self.store);
         let mut slots = self.slots.lock().unwrap();
         let mut resumable = 0;
+        let mut dropped = false;
         for mut info in p.jobs {
+            // CYW 0.1.x kept its own update in this queue; it now has its own store and is never restored here
+            if info.purpose == "self-update" {
+                dropped = true;
+                continue;
+            }
             info.product_id = crate::ids::canonical_id(catalog, &info.product_id);
             if matches!(info.state, JobState::Queued | JobState::Downloading | JobState::Verifying | JobState::Installing) {
                 info.state = JobState::Paused;
@@ -124,6 +160,10 @@ impl DownloadManager {
         }
         let max_id = slots.iter().map(|s| s.info.id).max().unwrap_or(0);
         self.next_id.store(p.next_id.max(max_id + 1), Ordering::SeqCst);
+        if dropped {
+            // rewrite the product queue once so the old self-update record is gone from it for good
+            self.persist_locked(&slots);
+        }
         resumable
     }
 
@@ -143,7 +183,7 @@ impl DownloadManager {
         self.slots.lock().unwrap().iter().any(|s| s.info.product_id == product_id && s.info.state.is_active())
     }
 
-    fn with<R>(&self, id: u64, persist: bool, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
+    pub(crate) fn with<R>(&self, id: u64, persist: bool, f: impl FnOnce(&mut Slot) -> R) -> Option<R> {
         let mut slots = self.slots.lock().unwrap();
         let r = slots.iter_mut().find(|s| s.info.id == id).map(f);
         if persist {
@@ -152,8 +192,19 @@ impl DownloadManager {
         r
     }
 
-    fn info(&self, id: u64) -> Option<JobInfo> {
+    pub(crate) fn info(&self, id: u64) -> Option<JobInfo> {
         self.with(id, false, |s| s.info.clone())
+    }
+
+    /// Add a job (fresh id) that the caller runs itself; returns its id and control flag.
+    pub(crate) fn add(&self, mut info: JobInfo) -> (u64, Arc<AtomicU8>) {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        info.id = id;
+        let ctrl = Arc::new(AtomicU8::new(RUN));
+        let mut slots = self.slots.lock().unwrap();
+        slots.push(Slot { info, ctrl: ctrl.clone(), running: true });
+        self.persist_locked(&slots);
+        (id, ctrl)
     }
 
     pub fn clear_finished(&self) {
@@ -163,14 +214,21 @@ impl DownloadManager {
     }
 }
 
+/// Product download jobs. CYW's own self-update uses `selfupdate::JOB_TOPIC` and its own job store.
+pub const JOB_TOPIC: &str = "downloads://job";
+
 fn emit(app: &App, info: &JobInfo) {
-    let _ = app.emit("downloads://job", info);
+    emit_to(app, JOB_TOPIC, info);
+}
+
+pub(crate) fn emit_to(app: &App, topic: &str, info: &JobInfo) {
+    let _ = app.emit(topic, info);
 }
 
 fn part_path(core: &SharedCore, info: &JobInfo) -> PathBuf {
     core.paths.downloads.join(format!(
         "{}-{}-{}.part",
-        sanitize_component(&info.product_id),
+        crate::source::fs_key(&info.product_id),
         sanitize_component(&info.tag),
         sanitize_component(&info.asset.name)
     ))
@@ -192,14 +250,35 @@ fn find_aux(release: &GhRelease, asset_name: &str) -> (Option<String>, Option<St
 
 /// Queue an install (or update) of `product_id`. `tag = None` means the channel's latest.
 pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option<String>) -> anyhow::Result<u64> {
+    enqueue_with(core, app, product_id, tag, EnqueueOpts::default()).await
+}
+
+pub async fn enqueue_with(core: &SharedCore, app: &App, product_id: &str, tag: Option<String>, opts: EnqueueOpts) -> anyhow::Result<u64> {
     crate::hub::ensure_not_busy(core, product_id)?;
     let (product, release, asset) = resolve_release(core, product_id, tag.as_deref()).await?;
-    let installed = core.installed_app(product_id);
-    if installed.as_ref().is_some_and(|a| a.versions.iter().any(|v| v.tag == release.tag_name)) {
-        return Err(anyhow!("{} 已安裝；可在「已安裝」頁面切換", release.tag_name));
+    let installed = core.installed_app(&product.id);
+    if installed.as_ref().is_some_and(|a| a.version(&release.tag_name).is_some()) {
+        return Err(anyhow!("{} {} 已安裝；可用 cyw use {}@{} 或在版本管理中設為預設", product.id, release.tag_name, product.id, release.tag_name));
     }
-    pikara_secure::net::check_url(&asset.url, pikara_secure::net::GITHUB_HOSTS)?;
-    let (sums_url, sig_url) = find_aux(&release, &asset.name);
+    check_asset_url(&asset.url)?;
+    let (mut sums_url, mut sig_url) = find_aux(&release, &asset.name);
+    let mut signer_key = None;
+    if product.source == crate::source::Source::Ce {
+        // CE: the signed index names the signature file and the author key; no SHA256SUMS lookup by name guessing
+        let repo = product.repo.clone().unwrap_or_default();
+        let st = core.ce.read().unwrap();
+        let idx = st.index.as_ref().ok_or_else(|| anyhow!("社群軟體索引尚未載入"))?;
+        let sw = idx.find(&product.id).ok_or_else(|| anyhow!("CE 軟體庫中沒有 {}", product.id))?;
+        let a = sw
+            .versions
+            .iter()
+            .find(|v| v.tag == release.tag_name)
+            .and_then(|v| v.assets.iter().find(|a| a.name == asset.name))
+            .ok_or_else(|| anyhow!("CE 索引中找不到 {}", asset.name))?;
+        sums_url = None;
+        sig_url = Some(crate::ce::asset_url(&repo, &release.tag_name, &a.signature));
+        signer_key = product.minisign_public_key.clone();
+    }
     let id = core.jobs.next_id.fetch_add(1, Ordering::SeqCst);
     let info = JobInfo {
         id,
@@ -221,6 +300,14 @@ pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option
         finished_at: None,
         expected_sha256: None,
         signature: None,
+        source: product.source,
+        signer_key,
+        make_default: opts.make_default,
+        keep: opts.keep,
+        published_at: release.published_at.clone(),
+        data_schema: release.body.as_deref().and_then(crate::versions::declared_schema),
+        notes: release.body.as_deref().map(crate::versions::clip_notes),
+        channel: Some(crate::github::classify(&release)),
     };
     {
         let mut slots = core.jobs.slots.lock().unwrap();
@@ -230,6 +317,17 @@ pub async fn enqueue(core: &SharedCore, app: &App, product_id: &str, tag: Option
     emit(app, &info);
     pump(core, app);
     Ok(id)
+}
+
+/// Only HTTPS GitHub URLs. Test builds (debug or `test-feed`) with a test feed may also use `file:` URLs inside it;
+/// release builds never.
+fn check_asset_url(url: &str) -> anyhow::Result<()> {
+    #[cfg(any(debug_assertions, feature = "test-feed"))]
+    if crate::github::test_file_url(url).is_some() {
+        return Ok(());
+    }
+    pikara_secure::net::check_url(url, pikara_secure::net::GITHUB_HOSTS)?;
+    Ok(())
 }
 
 pub fn pause(core: &SharedCore, app: &App, id: u64) {
@@ -279,44 +377,6 @@ pub fn cancel(core: &SharedCore, app: &App, id: u64) {
         }
         emit(app, &info);
     }
-}
-
-/// Queue a CYW self-update whose URL, SHA-256 and signature come from the verified manifest.
-pub fn enqueue_self_update(core: &SharedCore, app: &App, version: &str, entry: &pikara_secure::manifest::PlatformEntry, kind: crate::install::InstallKind) -> anyhow::Result<u64> {
-    use crate::selfupdate::PRODUCT_ID;
-    crate::hub::ensure_not_busy(core, PRODUCT_ID)?;
-    pikara_secure::net::check_url(&entry.url, pikara_secure::net::GITHUB_HOSTS)?;
-    let name = entry.url.rsplit('/').next().unwrap_or("cyw-update").to_string();
-    let id = core.jobs.next_id.fetch_add(1, Ordering::SeqCst);
-    let info = JobInfo {
-        id,
-        product_id: PRODUCT_ID.into(),
-        product_name: "Create Your World.".into(),
-        tag: version.trim_start_matches('v').to_string(),
-        purpose: "self-update".into(),
-        total: entry.size,
-        asset: SelectedAsset { name, size: entry.size, url: entry.url.clone(), digest: Some(format!("sha256:{}", entry.sha256)), kind, launch: None },
-        sums_url: None,
-        sig_url: None,
-        state: JobState::Queued,
-        downloaded: 0,
-        speed: 0,
-        resumed_from: 0,
-        error: None,
-        verification: None,
-        created_at: now_secs(),
-        finished_at: None,
-        expected_sha256: Some(entry.sha256.clone()),
-        signature: Some(entry.signature.clone()),
-    };
-    {
-        let mut slots = core.jobs.slots.lock().unwrap();
-        slots.push(Slot { info: info.clone(), ctrl: Arc::new(AtomicU8::new(RUN)), running: false });
-        core.jobs.persist_locked(&slots);
-    }
-    emit(app, &info);
-    pump(core, app);
-    Ok(id)
 }
 
 /// Start queued jobs while there is capacity.
@@ -401,10 +461,14 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
 
     // ---- verification --------------------------------------------------------------
     set_state(core, app, id, JobState::Verifying);
-    if info.purpose == "self-update" {
-        return finish_self_update(core, app, &info, file).await;
-    }
-    let product = core.product(&info.product_id)?.clone();
+    // the job's own source decides the trust root (not the current mode)
+    let product = match trusted_product(core, &info) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            return Err(End::Failed(format!("{e:#}")));
+        }
+    };
     let report = verify_download(core, &info, &product, &file).await?;
     core.jobs.with(id, true, |s| s.info.verification = Some(report.clone()));
     if report.any_failed() {
@@ -427,73 +491,111 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
         .map_err(|e| End::Failed(e.to_string()))?
         .map_err(|e| End::Failed(format!("安裝失敗（原有版本未受影響）：{e:#}")))?;
 
+    // large files identical to another version's become links to one shared copy (see `shared`)
+    let (paths, owner, d2) = (core.paths.clone(), crate::shared::owner(&info.product_id, &info.tag), dir.clone());
+    let shared = tokio::task::spawn_blocking(move || crate::shared::link_version(&paths, &owner, &d2)).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+
     let keep = core.settings.read().unwrap().keep_previous_versions as usize;
-    core.modify_installed(|db| {
+    let channel = info.channel.unwrap_or_else(|| crate::github::classify_tag(&info.tag, false));
+    let compat = crate::versions::derive_compat(&info.tag, info.data_schema);
+    let installed = core.modify_installed(|db| {
         let entry = db.apps.entry(info.product_id.clone()).or_insert_with(|| InstalledApp {
             product_id: info.product_id.clone(),
             current: info.tag.clone(),
             versions: vec![],
             on_path: false,
+            source: info.source,
+            default_pinned: false,
         });
+        // official and CE records never mix: a version signed under one trust root can't join the other's record
+        if entry.source != info.source {
+            anyhow::bail!("{} 已以另一個來源安裝，拒絕覆蓋", info.product_id);
+        }
+        let first = entry.current_version().is_none() || entry.versions.is_empty();
         entry.versions.retain(|v| v.tag != info.tag);
         entry.versions.push(InstalledVersion {
             tag: info.tag.clone(),
-            dir,
-            launch,
+            dir: dir.clone(),
+            launch: launch.clone(),
             kind: info.asset.kind,
             asset_name: info.asset.name.clone(),
             size: info.total,
-            verification: report,
+            verification: report.clone(),
             installed_at: now_secs(),
+            channel: Some(channel),
+            published_at: info.published_at.clone(),
+            notes: info.notes.clone(),
+            keep: info.keep,
+            data_compat: Some(compat.clone()),
+            shared: shared.clone(),
+            accepted: false,
         });
-        entry.current = info.tag.clone();
-        prune_versions(entry, keep);
+        let make = match info.make_default {
+            Some(true) => true,
+            Some(false) => first,
+            None => first || !entry.default_pinned,
+        };
+        if make {
+            entry.current = info.tag.clone();
+        }
+        // products that require acceptance keep every older version until the new one has started successfully
+        // (`launch::accept`); the others prune right away
+        if !info.keep && !product.accept_before_prune {
+            prune_versions(&core.paths, entry, keep, channel, &info.tag);
+        }
         Ok(())
-    })
-    .map_err(|e| End::Failed(format!("{e:#}")))?;
+    });
+    if let Err(e) = installed {
+        // the record was not written: don't leave an orphaned folder (or shared-store references) behind
+        let _ = install::uninstall_dir(&dir, info.asset.kind);
+        let _ = crate::shared::release(&core.paths, &crate::shared::owner(&info.product_id, &info.tag));
+        return Err(End::Failed(format!("{e:#}")));
+    }
     let _ = std::fs::remove_file(&file);
+    if info.source == crate::source::Source::Ce {
+        crate::ce::report_download(core, &info.product_id, &info.tag).await;
+    }
 
-    if core.settings.read().unwrap().launch_after_install {
-        let _ = crate::hub::launch_current(core, &info.product_id);
+    if core.settings.read().unwrap().launch_after_install && info.make_default != Some(false) {
+        let _ = crate::hub::open_default(core, app, &info.product_id);
     }
     Ok(())
 }
 
-/// SHA-256 + minisign (compiled-in Pikara key) in one streaming pass; neither can be skipped.
-async fn finish_self_update(core: &SharedCore, app: &App, info: &JobInfo, file: PathBuf) -> Result<(), End> {
-    let (sha, sig) = match (&info.expected_sha256, &info.signature) {
-        (Some(a), Some(b)) => (a.clone(), b.clone()),
-        _ => {
-            let _ = std::fs::remove_file(&file);
-            return Err(End::Failed("缺少 SHA-256 或簽章，拒絕安裝".into()));
+/// The package to verify a job against, chosen by the job's recorded source:
+/// * official → the bundled catalog entry (its own catalog key, if any); never a CE key;
+/// * ce → the verified CE index entry; the signature is mandatory and must come from the author key recorded at
+///   enqueue, which must still be the reviewed key in the current index (a rotated key needs a fresh download).
+pub fn trusted_product(core: &crate::hub::Core, info: &JobInfo) -> anyhow::Result<crate::catalog::Product> {
+    let p = core.product_for(&info.product_id, info.source)?;
+    match info.source {
+        crate::source::Source::Official => {
+            if info.signer_key.is_some() {
+                anyhow::bail!("官方軟體的下載工作不可指定其他簽章金鑰");
+            }
         }
-    };
-    let f = file.clone();
-    let res = tokio::task::spawn_blocking(move || pikara_secure::artifact::verify_file(&f, &sha, &sig, pikara_secure::keys::PIKARA_RELEASE_PUBKEY))
-        .await
-        .map_err(|e| End::Failed(e.to_string()))?;
-    match res {
-        Ok(actual) => {
-            let report = VerifyReport {
-                sha256: actual,
-                github_digest: Check::new(CheckStatus::Passed, "與已簽章 update.json 中的 SHA-256 相符"),
-                checksum_file: Check::new(CheckStatus::NotAvailable, "自身更新以已簽章的 update.json 為準"),
-                signature: Check::new(CheckStatus::Passed, "Pikara 發布簽章有效（內建公鑰）"),
-            };
-            core.jobs.with(info.id, true, |s| s.info.verification = Some(report));
-            crate::selfupdate::staged(core, app, &info.tag, file, info.asset.kind).map_err(|e| End::Failed(e.to_string()))?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&file);
-            let msg = format!("安全驗證失敗，已刪除下載的檔案且不會安裝：{e}");
-            crate::selfupdate::failed(core, app, msg.clone(), true);
-            Err(End::Failed(msg))
+        crate::source::Source::Ce => {
+            let key = p.minisign_public_key.as_deref().ok_or_else(|| anyhow!("CE 軟體缺少作者金鑰"))?;
+            let recorded = info.signer_key.as_deref().ok_or_else(|| anyhow!("CE 下載工作缺少作者金鑰紀錄"))?;
+            if !pikara_secure::keys::same_key(key, recorded) {
+                anyhow::bail!("作者金鑰已變更，請重新下載");
+            }
+            if pikara_secure::keys::same_key(key, pikara_secure::keys::PIKARA_RELEASE_PUBKEY) {
+                anyhow::bail!("CE 軟體不可使用 Pikara 官方金鑰");
+            }
+            if info.sig_url.is_none() {
+                anyhow::bail!("CE 軟體必須附有作者簽章");
+            }
         }
     }
+    Ok(p)
 }
 
 async fn fetch_text(core: &SharedCore, url: &str) -> anyhow::Result<String> {
+    #[cfg(any(debug_assertions, feature = "test-feed"))]
+    if let Some(p) = crate::github::test_file_url(url) {
+        return Ok(std::fs::read_to_string(p)?);
+    }
     let resp = core.http.get(url).timeout(Duration::from_secs(30)).send().await?;
     if !resp.status().is_success() {
         return Err(anyhow!("HTTP {}", resp.status().as_u16()));
@@ -513,6 +615,7 @@ async fn verify_download(core: &SharedCore, info: &JobInfo, product: &crate::cat
         },
         None => verify::check_sums_file(&sha, None, &info.asset.name),
     };
+    let checksum_file = if product.require_checksum_file { verify::required(checksum_file) } else { checksum_file };
     let signature = match (&product.minisign_public_key, &info.sig_url) {
         (None, Some(_)) => Check::new(CheckStatus::NotConfigured, "發布附有簽章，但產品清單未設定公鑰，無法驗證"),
         (None, None) => Check::new(CheckStatus::NotConfigured, "此產品尚未設定發布簽章公鑰"),
@@ -533,7 +636,12 @@ async fn verify_download(core: &SharedCore, info: &JobInfo, product: &crate::cat
 }
 
 async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<AtomicU8>) -> Result<PathBuf, End> {
-    let part = part_path(core, info);
+    fetch_to(core, app, &core.jobs, JOB_TOPIC, info, ctrl, part_path(core, info)).await
+}
+
+/// The byte transport only (resumable HTTPS download with progress into `jobs` / `topic`). Shared by product
+/// installs and CYW's self-update, which each keep their own job store, state, verification and UI.
+pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManager, topic: &str, info: &JobInfo, ctrl: &Arc<AtomicU8>, part: PathBuf) -> Result<PathBuf, End> {
     let total = info.total;
     let mut have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
     if total > 0 && have > total {
@@ -541,7 +649,18 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
         let _ = tokio::fs::remove_file(&part).await;
     }
     if total > 0 && have == total {
-        core.jobs.with(info.id, false, |s| s.info.downloaded = have);
+        jobs.with(info.id, false, |s| s.info.downloaded = have);
+        return Ok(part);
+    }
+    #[cfg(any(debug_assertions, feature = "test-feed"))]
+    if let Some(src) = crate::github::test_file_url(&info.asset.url) {
+        // integration tests: a local release folder stands in for GitHub (debug builds only)
+        tokio::fs::copy(&src, &part).await?;
+        let n = tokio::fs::metadata(&part).await?.len();
+        jobs.with(info.id, true, |s| s.info.downloaded = n);
+        if total > 0 && n != total {
+            return Err(End::Failed(format!("下載不完整（{n}/{total} 位元組）")));
+        }
         return Ok(part);
     }
 
@@ -569,7 +688,7 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
     let mut last_bytes = have;
     let mut speed: f64 = 0.0;
     let mut idle = 0u32;
-    core.jobs.with(info.id, false, |s| {
+    jobs.with(info.id, false, |s| {
         s.info.resumed_from = resumed_from;
         s.info.downloaded = have;
     });
@@ -612,12 +731,12 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
             speed = if speed == 0.0 { inst } else { speed * 0.7 + inst * 0.3 };
             last_emit = Instant::now();
             last_bytes = have;
-            if let Some(i) = core.jobs.with(info.id, false, |s| {
+            if let Some(i) = jobs.with(info.id, false, |s| {
                 s.info.downloaded = have;
                 s.info.speed = speed as u64;
                 s.info.clone()
             }) {
-                emit(app, &i);
+                emit_to(app, topic, &i);
             }
         }
     }
@@ -626,11 +745,35 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
     if total > 0 && have != total {
         return Err(End::Failed(format!("下載不完整（{have}/{total} 位元組），可按「重試」繼續")));
     }
-    if let Some(i) = core.jobs.with(info.id, true, |s| {
+    if let Some(i) = jobs.with(info.id, true, |s| {
         s.info.downloaded = have;
         s.info.clone()
     }) {
-        emit(app, &i);
+        emit_to(app, topic, &i);
     }
     Ok(part)
+}
+
+#[cfg(test)]
+mod restore_tests {
+    #[test]
+    fn a_0_1_x_self_update_job_is_removed_from_the_product_queue_file() {
+        let dir = std::env::temp_dir().join(format!("cyw-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("downloads.json");
+        let job = |id: u64, purpose: &str| serde_json::json!({"id": id, "productId": "create-your-world", "productName": "CYW", "tag": "0.2.0-alpha", "purpose": purpose,
+            "asset": {"name": "x", "size": 1, "url": "https://github.com/x", "digest": null, "kind": "nsis", "launch": null},
+            "sumsUrl": null, "sigUrl": null, "state": "completed", "downloaded": 1, "total": 1, "speed": 0, "resumedFrom": 0, "error": null,
+            "verification": null, "createdAt": 1, "finishedAt": 1});
+        let mut product = job(2, "install");
+        product["productId"] = "runX".into();
+        std::fs::write(&f, serde_json::to_vec(&serde_json::json!({"next_id": 3, "jobs": [job(1, "self-update"), product]})).unwrap()).unwrap();
+        let m = super::DownloadManager::new(f.clone());
+        m.restore(&crate::catalog::load());
+        assert_eq!(m.list().len(), 1);
+        let on_disk = std::fs::read_to_string(&f).unwrap();
+        assert!(!on_disk.contains("self-update") && on_disk.contains("runX"), "{on_disk}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

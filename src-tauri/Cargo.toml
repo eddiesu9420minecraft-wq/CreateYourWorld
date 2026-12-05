@@ -1,6 +1,6 @@
 [package]
 name = "create-your-world"
-version = "0.1.3-alpha"
+version = "0.2.0-alpha"
 description = "Create Your World. — Pikara software hub. Free Forever."
 authors = ["pikara"]
 license = "MIT"
@@ -11,12 +11,18 @@ rust-version = "1.77"
 name = "cyw_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# upgrade tests on throwaway machines only (see crates/cyw-core: test-feed); never for a release
+test-feed = ["cyw-core/test-feed"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-opener = "2"
+# a second launch (e.g. `--open-feedback` from a product app) is handed to the running CYW, which comes to the front
+tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "sync", "time", "process"] }

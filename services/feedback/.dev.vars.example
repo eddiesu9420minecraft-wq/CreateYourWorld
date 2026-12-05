@@ -1,0 +1,15 @@
+# Copy to .dev.vars for `npm run dev` (local only). Never commit .dev.vars.
+# In production these are SECRETS, set with `wrangler secret put` only after the user approves deployment.
+# All values below are harmless local placeholders; GitHub and Resend calls fail cleanly with them.
+GITHUB_TOKEN=dummy-local-token
+GITHUB_WEBHOOK_SECRET=dummy-local-webhook-secret
+RESEND_API_KEY=
+# Cloudflare's published always-pass Turnstile TEST secret (pairs with the dev test site key).
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+IP_HASH_SECRET=local-dev-ip-hash-secret
+TOTP_ENCRYPTION_KEY=local-dev-totp-key
+# Short-term CE signing key. Leave CE_SIGNING_KEY, CE_SIGNING_CERT and CE_REVOCATIONS all empty for an unsigned local
+# run (development only; clients treat unsigned content as untrusted). If any of them is set, all three must be
+# consistent or the CE endpoints answer 503 ce_signing_unavailable.
+# There is NO variable for a root private key: the Pikara and CE root keys are kept offline by the Owner.
+CE_SIGNING_KEY=

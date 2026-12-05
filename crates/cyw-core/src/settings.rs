@@ -41,6 +41,16 @@ pub struct Settings {
     pub self_update_mode: UpdateMode,
     pub apps_update_mode: UpdateMode,
     pub ui_motion: UiMotion,
+    /// Official / CE mode: which catalog, feedback board and developer features are shown by default.
+    pub mode: crate::source::Mode,
+    /// Opt-in: send anonymous CE download counts (no account, no device id). Default off.
+    pub ce_download_stats: bool,
+    /// Per-product data separation and data-guard policy (see `dataguard`). Absent = defaults
+    /// (prerelease data isolated from stable, incompatible data refused).
+    pub data_policies: BTreeMap<String, crate::dataguard::DataPolicy>,
+    /// Fields written by other CYW versions that this one does not know: kept, never dropped.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Settings {
@@ -54,6 +64,10 @@ impl Default for Settings {
             self_update_mode: UpdateMode::Notify,
             apps_update_mode: UpdateMode::Notify,
             ui_motion: UiMotion::System,
+            mode: crate::source::Mode::Official,
+            ce_download_stats: false,
+            data_policies: BTreeMap::new(),
+            extra: BTreeMap::new(),
         }
     }
 }

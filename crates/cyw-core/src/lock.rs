@@ -69,7 +69,7 @@ pub fn state(paths: &Paths) -> anyhow::Result<FileLock> {
 
 /// Held for a whole download + install of one product (per product id, case-insensitive).
 pub fn product(paths: &Paths, product_id: &str) -> anyhow::Result<Option<FileLock>> {
-    let name = crate::util::sanitize_component(&product_id.to_ascii_lowercase());
+    let name = crate::source::fs_key(product_id).to_ascii_lowercase();
     FileLock::try_acquire(&paths.data.join("locks").join(format!("{name}.lock")))
 }
 

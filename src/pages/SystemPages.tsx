@@ -151,6 +151,10 @@ export function SettingsPage() {
   return (
     <div className="page">
       <PageHeader title="設定" />
+      <div className="callout small row gap-8">
+        <span className="grow">法律文件、同意紀錄、遙測與診斷、資料匯出與刪除，都在「法律與隱私中心」。</span>
+        <Button small icon="shield" onClick={() => window.dispatchEvent(new CustomEvent("cyw:navigate", { detail: "legal" }))}>開啟法律與隱私中心</Button>
+      </div>
 
       <div className="section-title">自動更新</div>
       <div className="card form">

@@ -1,6 +1,9 @@
+import { PRODUCT_ICONS } from "./productIcons";
 /** Original line icons (24×24, stroke = currentColor). */
 const PATHS: Record<string, string> = {
   home: "M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z",
+  layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5",
+  star: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
   apps: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   installed: "M5 4h14v16H5zM9 9l2 2 4-4M9 15h6",
   updates: "M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5",
@@ -22,6 +25,20 @@ const PATHS: Record<string, string> = {
   chip: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
   retry: "M4 12a8 8 0 0 1 13.66-5.66M20 4v5h-5M20 12a8 8 0 0 1-13.66 5.66M4 20v-5h5",
   terminal: "M4 5h16v14H4zM7 9l3 3-3 3M12 15h5",
+  feedback: "M4 5h16v11H9l-5 4zM8 9h8M8 12h5",
+  vote: "M12 5l6 7h-4v7h-4v-7H6z",
+  bell: "M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4",
+  clip: "M15 7l-6.5 6.5a2 2 0 0 0 2.8 2.8L18 9.6a4 4 0 0 0-5.7-5.7L5.6 10.6a6 6 0 0 0 8.5 8.5L20 13",
+  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+  task: "M9 5h10M9 12h10M9 19h10M4 5l1 1 2-2M4 12l1 1 2-2M4 19l1 1 2-2",
+  comment: "M5 5h14v10H10l-4 3v-3H5z",
+  user: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4 20c1.2-3.5 4.3-5.5 8-5.5s6.8 2 8 5.5",
+  legal: "M7 3h7l4 4v14H7zM14 3v4h4M10 11h5M10 14h5M10 17h3",
+  code: "M9 8l-4 4 4 4M15 8l4 4-4 4M13 6l-2 12",
+  key: "M8 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 13.5l8 7.5M16.5 18.5l2-2M14.5 16.5l2-2",
+  device: "M4 5h16v11H4zM9 20h6M12 16v4",
+  chart: "M4 20h16M7 16v-5M12 16V7M17 16v-8",
+  upload: "M12 20V9M7 14l5-5 5 5M5 4h14",
 };
 
 export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {
@@ -34,7 +51,12 @@ export function Icon({ name, size = 18, className }: { name: keyof typeof PATHS 
 }
 
 /** Product artwork: geometric glyphs, never letter monograms. */
-export function ProductGlyph({ glyph, size = 56 }: { glyph: string | null; size?: number }) {
+export function ProductGlyph({ glyph, icon, size = 56 }: { glyph: string | null; icon?: string | null; size?: number }) {
+  const official = icon ? PRODUCT_ICONS[icon] : undefined;
+  if (official) {
+    // the product's own icon (full-bleed artwork, no glyph frame)
+    return <img className="product-icon" src={official} width={size} height={size} alt="" aria-hidden draggable={false} />;
+  }
   return (
     <div className="glyph" style={{ width: size, height: size }}>
       <svg viewBox="0 0 48 48" width={size * 0.62} height={size * 0.62} fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round">

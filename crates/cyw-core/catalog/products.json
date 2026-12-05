@@ -74,6 +74,9 @@
       "platforms": [
         "linux"
       ]
+    },
+    "data": {
+      "env": "PIKARA_STUDIO_DATA"
     }
   },
   {
@@ -127,5 +130,46 @@
       "runx"
     ],
     "pluginIndex": "https://raw.githubusercontent.com/eddiesu9420minecraft-wq/runX/main/plugins.json"
+  },
+  {
+    "id": "RunLlama",
+    "name": "RunLlama",
+    "tagline": "本機 AI 模型管理器：你的硬體、你的 AI、你的自由",
+    "description": "RunLlama 在你自己的電腦上管理與執行本地 AI 模型（GGUF／llama.cpp）：模型管理、AI 聊天、OpenAI 相容 API、真實效能量測與 AutoTune。永久免費、MIT 授權、沒有帳號、沒有遙測，所有推理都在本機完成。模型、聊天紀錄、設定與 AutoTune 結果存放在 RunLlama 自己的 ssd:// 儲存位置，更新或解除安裝都不會刪除。",
+    "i18n": {
+      "zh-CN": {
+        "tagline": "本机 AI 模型管理器：你的硬件、你的 AI、你的自由",
+        "description": "RunLlama 在你自己的电脑上管理与运行本地 AI 模型（GGUF／llama.cpp）：模型管理、AI 聊天、OpenAI 兼容 API、真实性能测量与 AutoTune。永久免费、MIT 许可、无需账号、没有遥测，所有推理都在本机完成。模型、聊天记录、设置与 AutoTune 结果存放在 RunLlama 自己的 ssd:// 存储位置，更新或卸载都不会删除。"
+      },
+      "en": {
+        "tagline": "Local AI model manager. Your hardware. Your AI. Your freedom.",
+        "description": "RunLlama manages and runs local AI models (GGUF / llama.cpp) on your own computer: model management, AI chat, an OpenAI-compatible API, real performance measurements and AutoTune. Free forever, MIT licensed, no account, no telemetry; all inference stays on your machine. Models, chats, settings and AutoTune results live in RunLlama's own ssd:// storage and are never deleted by an update or uninstall."
+      }
+    },
+    "repo": "eddiesu9420minecraft-wq/RunLlama",
+    "glyph": "llama",
+    "icon": "runllama",
+    "defaultChannel": "alpha",
+    "assets": {
+      "windows-x86_64": [
+        {
+          "pattern": "^RunLlama_.*_x64-setup\\.exe$",
+          "kind": "nsis",
+          "launch": "runllama-desktop.exe"
+        }
+      ]
+    },
+    "ignoreAssets": [
+      "\\.sig$",
+      "SHA256SUMS",
+      "\\.minisig$"
+    ],
+    "minisignPublicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDEzMjE2NDQ5RUVCOTQ3QTUKUldTbFI3bnVTV1FoRTlzOUNDQUd6VU00SDhRNHJaUmpuNEhEbmJuUGV5dkFjd3hnLzhuYkNtNWUK",
+    "requireChecksumFile": true,
+    "acceptBeforePrune": true,
+    "data": {
+      "env": "RUNLLAMA_STORAGE_BASE",
+      "shareWithStableByDefault": true
+    }
   }
 ]

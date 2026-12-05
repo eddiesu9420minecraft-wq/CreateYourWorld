@@ -106,6 +106,7 @@ select { height: 32px; padding: 0 10px; border-radius: 8px; background: var(--pa
 .product-desc { margin: 0; color: var(--text-2); line-height: 1.6; flex: 1; }
 .product-job { min-width: 240px; flex: 1; }
 .glyph { flex: none; display: grid; place-items: center; border-radius: 22%; color: var(--gold-2); background: linear-gradient(150deg, #2a2a31, #1a1a1f); border: 1px solid var(--border); }
+.product-icon { flex: none; display: block; border-radius: 22%; user-select: none; }
 .list { padding: 4px 0; }
 .list-block + .list-block, .list > .list-row + .list-row { border-top: 1px solid var(--border); }
 .list-row { display: flex; align-items: center; gap: 14px; padding: 14px 18px; }
@@ -163,3 +164,20 @@ select { height: 32px; padding: 0 10px; border-radius: 8px; background: var(--pa
 .toast-error { border-color: rgba(240, 82, 82, 0.5); }
 .toast-ok { border-color: rgba(61, 214, 140, 0.45); }
 .self-update { margin-bottom: 8px; }
+
+/* official / CE mode switch */
+.mode-switch { display: inline-flex; padding: 3px; gap: 2px; border-radius: 16px; background: var(--panel); border: 1px solid var(--border); }
+.mode-switch button { height: 26px; padding: 0 12px; border: 0; border-radius: 13px; background: transparent; color: var(--text-2); cursor: pointer; font-size: 12px; transition: background-color 120ms, color 120ms; }
+.mode-switch button.on { background: var(--gold); color: #1a1400; font-weight: 700; }
+.mode-switch button.on.ce { background: var(--warn); color: #1d1200; }
+.ce-publisher { padding: 10px 12px; margin: 8px 0; border-color: rgba(240, 160, 48, 0.35); }
+
+/* versions page */
+.mb-8 { margin-bottom: 8px; } .m-0 { margin: 0; }
+.warn-text { color: var(--warn, #e0a64b); }
+.versions-head h2 { font-size: 20px; }
+.versions-head, .versions-data { padding: 18px; margin-bottom: 14px; }
+.versions-data label { color: var(--text-2); }
+.version-row.is-default { box-shadow: inset 3px 0 0 var(--gold, #d4a72c); }
+.version-actions { justify-content: flex-end; }
+.detail-versions { padding: 12px 14px; margin-top: 12px; }

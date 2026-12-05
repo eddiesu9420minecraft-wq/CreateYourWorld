@@ -79,7 +79,7 @@ pub fn migrate_installed(db: &mut InstalledDb, catalog: &[Product]) -> bool {
     changed
 }
 
-/// Re-key per-product channel choices.
+/// Re-key per-product channel choices (and data policies).
 pub fn migrate_settings(s: &mut Settings, catalog: &[Product]) -> bool {
     let olds: Vec<String> = s.channels.keys().filter(|k| canonical_for_legacy(catalog, k).is_some()).cloned().collect();
     for old in &olds {
@@ -87,7 +87,20 @@ pub fn migrate_settings(s: &mut Settings, catalog: &[Product]) -> bool {
             s.channels.entry(p.id.clone()).or_insert(c);
         }
     }
-    !olds.is_empty()
+    let old_pol: Vec<String> = s.data_policies.keys().filter(|k| canonical_for_legacy(catalog, k).is_some()).cloned().collect();
+    for old in &old_pol {
+        if let (Some(c), Some(p)) = (s.data_policies.remove(old), canonical_for_legacy(catalog, old)) {
+            s.data_policies.entry(p.id.clone()).or_insert(c);
+        }
+    }
+    !olds.is_empty() || !old_pol.is_empty()
+}
+
+/// Every installed.json migration, in order: legacy ids, then multi-version fields. Returns true when changed.
+pub fn migrate_db(db: &mut InstalledDb, catalog: &[Product]) -> bool {
+    let a = migrate_installed(db, catalog);
+    let b = crate::versions::migrate(db);
+    a || b
 }
 
 /// Canonical identifier for a product id found in an old record (download history), unchanged otherwise.
@@ -133,6 +146,7 @@ mod tests {
         db.apps.insert(
             "pikara-science-studio".into(),
             InstalledApp {
+                source: Default::default(),
                 product_id: "pikara-science-studio".into(),
                 current: "v0.3.4".into(),
                 versions: vec![InstalledVersion {
@@ -144,8 +158,10 @@ mod tests {
                     size: 1,
                     verification: Default::default(),
                     installed_at: 1,
+                    ..Default::default()
                 }],
                 on_path: false,
+                ..Default::default()
             },
         );
         assert!(migrate_installed(&mut db, &c));

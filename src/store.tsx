@@ -50,17 +50,20 @@ export function StoreProvider({ children, onFirstLoad }: { children: ReactNode; 
   }, []);
   const dismissToast = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
 
+  // Which catalog the UI shows follows the mode; each package still carries its own source.
+  const modeRef = useRef<"official" | "ce">("official");
+  const fetchProducts = useCallback((force: boolean) => (modeRef.current === "ce" ? api.ceProducts() : api.products(force)), []);
   const refresh = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      setProducts(await api.products(force));
+      setProducts(await fetchProducts(force));
       setLastRefresh(Date.now());
     } catch (e) {
       toast("error", errText(e));
     } finally {
       setLoading(false);
     }
-  }, [toast]);
+  }, [toast, fetchProducts]);
 
   const reloadJobs = useCallback(async () => { setJobs(await api.jobs()); }, []);
 
@@ -84,8 +87,11 @@ export function StoreProvider({ children, onFirstLoad }: { children: ReactNode; 
 
   const setSettings = useCallback(async (s: Settings) => {
     const saved = await run(() => api.saveSettings(s));
-    if (saved) setSettingsState(saved);
-  }, [run]);
+    if (saved) {
+      setSettingsState(saved);
+      if (saved.mode !== modeRef.current) { modeRef.current = saved.mode; void refresh(false); }
+    }
+  }, [run, refresh]);
 
   useEffect(() => {
     let alive = true;
@@ -98,11 +104,18 @@ export function StoreProvider({ children, onFirstLoad }: { children: ReactNode; 
         return next;
       })),
       api.onAppsChanged(() => { void refresh(false); }),
+      // mode / settings changed here or by `cyw mode …`: applied live, no restart
+      api.onSettings((s) => {
+        setSettingsState(s);
+        if (s.mode !== modeRef.current) { modeRef.current = s.mode; void refresh(false); }
+      }),
     ];
     (async () => {
       // Load everything before the window is revealed, so the first frame shows real data.
       await splashBridge.waitReady();
-      const [i, p, j, s] = await Promise.all([api.appInfo(), api.products(false), api.jobs(), api.settings()]);
+      const s0 = await api.settings();
+      modeRef.current = s0.mode;
+      const [i, p, j, s] = await Promise.all([api.appInfo(), fetchProducts(false), api.jobs(), Promise.resolve(s0)]);
       if (!alive) return;
       setInfo(i);
       setProducts(p);
@@ -118,7 +131,7 @@ export function StoreProvider({ children, onFirstLoad }: { children: ReactNode; 
       alive = false;
       unsubs.forEach((u) => u.then((f) => f()));
     };
-  }, [refresh, toast]);
+  }, [refresh, toast, fetchProducts]);
 
   // Runs synchronously right after the real UI is committed to the DOM. Timers and rAF are
   // throttled while the main window is still hidden, so they must not gate the hand-off.

@@ -1,0 +1,70 @@
+diff --git a/src-tauri/src/downloads.rs b/src-tauri/src/downloads.rs
+index 8d4defe..70a7bb5 100644
+--- a/src-tauri/src/downloads.rs
++++ b/src-tauri/src/downloads.rs
+@@ -465,7 +465,7 @@ async fn finish_self_update(core: &SharedCore, app: &AppHandle, info: &JobInfo,
+         }
+     };
+     let f = file.clone();
+-    let res = tokio::task::spawn_blocking(move || pikara_secure::artifact::verify_file(&f, &sha, &sig, pikara_secure::keys::PIKARA_RELEASE_PUBKEY))
++    let res = tokio::task::spawn_blocking(move || pikara_secure::artifact::verify_file(&f, &sha, &sig, &crate::selfupdate::release_pubkey()))
+         .await
+         .map_err(|e| End::Failed(e.to_string()))?;
+     match res {
+@@ -530,6 +530,11 @@ async fn verify_download(core: &SharedCore, info: &JobInfo, product: &crate::cat
+ 
+ async fn download(core: &SharedCore, app: &AppHandle, info: &JobInfo, ctrl: &Arc<AtomicU8>) -> Result<PathBuf, End> {
+     let part = part_path(core, info);
++    // TEST BUILD ONLY: the package named in the verified manifest is served from the local feed folder
++    if let (Some(d), "self-update") = (crate::selfupdate::test_feed(), info.purpose.as_str()) {
++        std::fs::copy(d.join("assets").join(&info.asset.name), &part)?;
++        return Ok(part);
++    }
+     let total = info.total;
+     let mut have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+     if total > 0 && have > total {
+diff --git a/src-tauri/src/selfupdate.rs b/src-tauri/src/selfupdate.rs
+index cd1315f..0ffeb39 100644
+--- a/src-tauri/src/selfupdate.rs
++++ b/src-tauri/src/selfupdate.rs
+@@ -107,6 +107,18 @@ pub fn install_target() -> Result<PathBuf, String> {
+     Err("此平台尚不支援自動更新".into())
+ }
+ 
++/// TEST BUILD ONLY: upgrade tests point this build at a local feed (never part of the shipped v0.1.3-alpha).
++pub fn test_feed() -> Option<PathBuf> {
++    std::env::var_os("PIKARA_CYW_TEST_FEED").filter(|d| !d.is_empty()).map(PathBuf::from)
++}
++
++pub fn release_pubkey() -> String {
++    match test_feed().and_then(|d| std::fs::read_to_string(d.join("pubkey.txt")).ok()) {
++        Some(k) => k.trim().to_string(),
++        None => keys::PIKARA_RELEASE_PUBKEY.to_string(),
++    }
++}
++
+ fn state_file(core: &SharedCore) -> PathBuf {
+     core.paths.data.join("update-state.json")
+ }
+@@ -130,11 +142,18 @@ pub async fn check(core: &SharedCore, app: &AppHandle, mode: UpdateMode) {
+     });
+ 
+     let result: Result<Verdict, SecureError> = async {
+-        let json = net::fetch_small(&core.api_http, MANIFEST_URL, net::GITHUB_HOSTS, 256 * 1024).await?;
+-        let sig = net::fetch_small(&core.api_http, &format!("{MANIFEST_URL}.sig"), net::GITHUB_HOSTS, 16 * 1024).await?;
++        // TEST BUILD ONLY (test-feed): manifest + key from $PIKARA_CYW_TEST_FEED instead of the public feed.
++        let (json, sig) = match test_feed() {
++            Some(d) => (std::fs::read(d.join("update.json"))?, std::fs::read(d.join("update.json.sig"))?),
++            None => (
++                net::fetch_small(&core.api_http, MANIFEST_URL, net::GITHUB_HOSTS, 256 * 1024).await?,
++                net::fetch_small(&core.api_http, &format!("{MANIFEST_URL}.sig"), net::GITHUB_HOSTS, 16 * 1024).await?,
++            ),
++        };
+         let sig = String::from_utf8(sig).map_err(|_| SecureError::BadSignature("簽章不是文字".into()))?;
+         let platform_key = manifest::platform_key().unwrap_or_default();
+-        let policy = Policy { product: PRODUCT_ID, pubkey: keys::PIKARA_RELEASE_PUBKEY, current_version: VERSION, release_prefix: RELEASE_PREFIX, platform_key };
++        let pubkey = release_pubkey();
++        let policy = Policy { product: PRODUCT_ID, pubkey: &pubkey, current_version: VERSION, release_prefix: RELEASE_PREFIX, platform_key };
+         let replay: ReplayState = load_json(&state_file(core));
+         let (verdict, new_state) = manifest::verify(&json, &sig, &policy, &replay)?;
+         save_json(&state_file(core), &new_state).map_err(SecureError::from)?;
