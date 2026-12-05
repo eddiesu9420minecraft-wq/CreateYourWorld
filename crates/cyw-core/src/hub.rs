@@ -8,7 +8,6 @@ use crate::paths::Paths;
 use crate::platform::{select_asset, Platform, SelectedAsset};
 use crate::runtime::HardwareReport;
 use crate::settings::Settings;
-use crate::util::save_json;
 use anyhow::{anyhow, bail};
 use pikara_secure::doh::DohResolver;
 use pikara_secure::net::{self, ClientOptions};
@@ -137,26 +136,46 @@ impl Core {
             return false;
         }
         *last = m;
-        let s: Settings = crate::util::load_json(&self.paths.settings_file());
+        let (mut s, _) = crate::statefile::load_settings(&self.paths.settings_file());
+        crate::ids::migrate_settings(&mut s, &self.catalog);
         *self.settings.write().unwrap() = s.clamp();
         true
     }
 
-    /// Load installed.json and settings.json from disk (migrating legacy identifiers, persisted under the
-    /// cross-process lock), then sync PATH copies. Call once at startup.
+    /// Load installed.json and settings.json from disk (migrating legacy identifiers and the multi-version fields
+    /// under the cross-process lock), then sync PATH copies. Call once at startup.
+    ///
+    /// When the migration changes a file on disk, the originals are backed up to `backups/` first and both files
+    /// are replaced as one transaction (see `statefile::commit`); on failure nothing changes and CYW does not start.
+    /// The written form stays readable by CYW 0.1.x and keeps every entry (see `statefile`).
     pub fn load_state(&self) -> anyhow::Result<()> {
         let _g = crate::lock::state(&self.paths)?;
-        let mut s: Settings = crate::util::load_json(&self.paths.settings_file());
-        if crate::ids::migrate_settings(&mut s, &self.catalog) {
-            save_json(&self.paths.settings_file(), &s)?;
+        let (mut s, s_before) = crate::statefile::load_settings(&self.paths.settings_file());
+        crate::ids::migrate_settings(&mut s, &self.catalog);
+        let (mut db, db_before) = crate::statefile::load_installed(&self.paths.installed_file());
+        crate::ids::migrate_db(&mut db, &self.catalog);
+        let mut changes = vec![];
+        if let Some(before) = s_before {
+            let after = crate::statefile::to_bytes(&crate::statefile::settings_to_disk(&s, &self.catalog));
+            if after != before {
+                changes.push(crate::statefile::Change { path: self.paths.settings_file(), before: Some(before), after });
+            }
+        }
+        if let Some(before) = db_before {
+            let after = crate::statefile::to_bytes(&crate::statefile::installed_to_disk(&db, &self.catalog));
+            if after != before {
+                changes.push(crate::statefile::Change { path: self.paths.installed_file(), before: Some(before), after });
+            }
+        }
+        if !changes.is_empty() {
+            let backups = crate::statefile::commit(&changes, &self.paths.data.join(crate::statefile::BACKUP_DIR))?;
+            for b in backups {
+                eprintln!("[cyw] data format updated; previous file backed up to {}", b.display());
+            }
         }
         *self.settings.write().unwrap() = s.clamp();
         *self.settings_mtime.lock().unwrap() = mtime(&self.paths.settings_file());
         crate::ce::load_cached(self);
-        let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
-        if crate::ids::migrate_db(&mut db, &self.catalog) {
-            save_json(&self.paths.installed_file(), &db)?;
-        }
         let problems = crate::cli_path::sync(&self.paths, &self.catalog, &db);
         self.set_cli_problems(problems);
         *self.installed.lock().unwrap() = db;
@@ -171,7 +190,7 @@ impl Core {
         if *last == m {
             return;
         }
-        let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
+        let (mut db, _) = crate::statefile::load_installed(&self.paths.installed_file());
         crate::ids::migrate_db(&mut db, &self.catalog);
         *self.installed.lock().unwrap() = db;
         *last = m;
@@ -181,7 +200,7 @@ impl Core {
     /// change made meanwhile by another process is never lost. Also keeps PATH copies in sync.
     pub fn modify_installed<R>(&self, f: impl FnOnce(&mut InstalledDb) -> anyhow::Result<R>) -> anyhow::Result<R> {
         let _g = crate::lock::state(&self.paths)?;
-        let mut db: InstalledDb = crate::util::load_json(&self.paths.installed_file());
+        let (mut db, _) = crate::statefile::load_installed(&self.paths.installed_file());
         crate::ids::migrate_db(&mut db, &self.catalog);
         let r = f(&mut db)?;
         self.save_installed(&db)?;
@@ -193,11 +212,11 @@ impl Core {
     /// Read-modify-write settings.json under the cross-process lock.
     pub fn modify_settings<R>(&self, f: impl FnOnce(&mut Settings) -> R) -> anyhow::Result<R> {
         let _g = crate::lock::state(&self.paths)?;
-        let mut s: Settings = crate::util::load_json(&self.paths.settings_file());
+        let (mut s, _) = crate::statefile::load_settings(&self.paths.settings_file());
         crate::ids::migrate_settings(&mut s, &self.catalog);
         let r = f(&mut s);
         let s = s.clamp();
-        save_json(&self.paths.settings_file(), &s)?;
+        crate::statefile::save_settings(&self.paths.settings_file(), &s, &self.catalog)?;
         *self.settings.write().unwrap() = s;
         *self.settings_mtime.lock().unwrap() = mtime(&self.paths.settings_file());
         Ok(r)
@@ -213,7 +232,7 @@ impl Core {
 
     /// Write installed.json (caller holds the state lock) and sync PATH copies.
     fn save_installed(&self, db: &InstalledDb) -> anyhow::Result<()> {
-        save_json(&self.paths.installed_file(), db)?;
+        crate::statefile::save_installed(&self.paths.installed_file(), db, &self.catalog)?;
         // every install / update / switch / rollback / uninstall passes here: keep PATH copies current
         let problems = crate::cli_path::sync(&self.paths, &self.catalog, db);
         self.set_cli_problems(problems);

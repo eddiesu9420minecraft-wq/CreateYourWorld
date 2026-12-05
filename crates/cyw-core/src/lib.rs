@@ -23,6 +23,7 @@ pub mod procs;
 pub mod runtime;
 pub mod selfupdate;
 pub mod settings;
+pub mod statefile;
 pub mod source;
 #[cfg(test)]
 pub(crate) mod testkeys;

@@ -22,6 +22,20 @@ All notable changes to Create Your World. Versions follow SemVer; `-alpha` build
   copies or re-downloads GGUF files. `--data isolated` uses `RUNLLAMA_STORAGE_BASE`. Uninstall keeps all data.
 - Catalog `icon` (bundled official icon) and `i18n` (localized texts) fields.
 
+### Fixed — never touch real data from tests; migrations safe for CYW 0.1.x
+- **Real-data guard.** Debug builds, `test-feed` builds and runs with a test variable (`PIKARA_CYW_TEST_*`) refuse to
+  start unless `PIKARA_CYW_DATA_DIR` names a separate folder, and refuse a folder that is, contains or is inside the
+  real CYW data or cache folder (absolute, case-insensitive on Windows, junctions / symlinks resolved). Such runs also
+  never change the real user PATH (`PIKARA_CYW_ENV_KEY` required on Windows).
+- **installed.json / settings.json stay readable by CYW 0.1.x.** Records keep the identifiers CYW 0.1.x uses
+  (`pikara-science-studio`, `runx`) on disk and are mapped to the current ones in memory; a `nightly` channel
+  choice is stored under separate keys that CYW 0.1.x ignores. Earlier, the first start of 0.2 re-keyed the records
+  so a downgraded CYW no longer saw its installed apps.
+- **Nothing dropped.** App entries this version cannot parse and unknown fields are kept and written back unchanged.
+- **Backed-up, transactional migration.** Before the startup migration rewrites a file, the originals are copied to
+  `backups/`; the new files are written to flushed temp files and renamed in; any failure restores every file
+  byte-identical and CYW does not start. All other writes are flushed before the rename.
+
 ### Fixed
 - NSIS installs passed `/D=` with forward slashes when CYW's data folder was given that way; Tauri's installer then
   ignored it and installed over the product's *previous install location* (another copy outside CYW). CYW now always

@@ -128,6 +128,12 @@ pub struct InstalledDb {
     pub schema: u32,
     #[serde(default)]
     pub apps: BTreeMap<String, InstalledApp>,
+    /// Entries this version could not parse, kept verbatim and written back unchanged (see `statefile`).
+    #[serde(skip)]
+    pub opaque: BTreeMap<String, serde_json::Value>,
+    /// Unknown top-level fields, kept as they are.
+    #[serde(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 pub fn product_dir(apps_root: &Path, product_id: &str) -> PathBuf {
