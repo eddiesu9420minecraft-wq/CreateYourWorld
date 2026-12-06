@@ -173,6 +173,7 @@ fn job(id: &str, source: Source, signer: Option<String>, sig: bool) -> JobInfo {
         notes: None,
         data_schema: None,
         channel: None,
+        companions: vec![],
     }
 }
 

@@ -266,6 +266,8 @@ impl CeIndex {
             i18n: Default::default(),
             require_checksum_file: false,
             accept_before_prune: false,
+            // the CE index cannot declare companion files (official catalog only)
+            companions: vec![],
         })
     }
 

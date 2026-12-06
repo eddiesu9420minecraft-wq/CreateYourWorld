@@ -250,6 +250,7 @@ pub async fn download(core: &SharedCore, app: &App) -> anyhow::Result<u64> {
         notes: None,
         data_schema: None,
         channel: None,
+        companions: vec![],
     };
     let (id, ctrl) = core.self_jobs.add(info);
     set(core, app, |s| {

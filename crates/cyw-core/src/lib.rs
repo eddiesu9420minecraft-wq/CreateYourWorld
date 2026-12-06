@@ -6,6 +6,7 @@ pub mod archive;
 pub mod catalog;
 pub mod ce;
 pub mod cli_path;
+pub mod companion;
 pub mod downloads;
 pub mod feedback;
 pub mod github;

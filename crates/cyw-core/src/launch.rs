@@ -84,6 +84,8 @@ pub fn launch_ref(core: &Core, product_id: &str, tag: Option<&str>, args: &[OsSt
         bail!("{} {} 的驗證紀錄有失敗項目，拒絕啟動", p.id, v.tag);
     }
     refuse_scripts(&v.launch)?;
+    // companion files (asset packs, …): present, verified, and announced through their declared variables
+    let companion_env = crate::companion::launch_env(&core.paths, &p.id, &v)?;
     let plan = crate::dataguard::plan(core, &p, &v, data)?;
     crate::dataguard::prepare(&p, &plan)?;
     let mut env: Vec<(String, OsString)> = vec![
@@ -95,6 +97,7 @@ pub fn launch_ref(core: &Core, product_id: &str, tag: Option<&str>, args: &[OsSt
     for (k, d) in crate::shared::launch_env(&core.paths) {
         env.push((k, d.into_os_string()));
     }
+    env.extend(companion_env);
     if let (Some(k), Some(d)) = (&plan.env, &plan.dir) {
         env.push((k.clone(), d.clone().into_os_string()));
     }

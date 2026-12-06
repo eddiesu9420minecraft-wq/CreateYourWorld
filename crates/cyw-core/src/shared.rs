@@ -132,6 +132,13 @@ pub fn link_version(paths: &Paths, owner: &str, dir: &Path) -> anyhow::Result<Ve
 
 /// Drop a version's references (its directory is being removed). Blobs nobody uses any more are deleted.
 pub fn release(paths: &Paths, owner: &str) -> anyhow::Result<()> {
+    // the version's companion files (asset packs, …) are released with it
+    let companions = crate::companion::release(paths, owner);
+    release_blobs(paths, owner)?;
+    companions
+}
+
+fn release_blobs(paths: &Paths, owner: &str) -> anyhow::Result<()> {
     if !refs_file(paths).exists() {
         return Ok(());
     }
