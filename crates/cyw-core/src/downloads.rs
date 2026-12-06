@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, RANGE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -92,6 +92,9 @@ pub struct JobInfo {
     pub data_schema: Option<u32>,
     #[serde(default)]
     pub channel: Option<crate::github::Channel>,
+    /// Companion files of this release (asset packs, …) with their own progress; see `companion`.
+    #[serde(default)]
+    pub companions: Vec<crate::companion::CompanionPlan>,
 }
 
 /// How a queued install treats the versions already installed.
@@ -279,6 +282,16 @@ pub async fn enqueue_with(core: &SharedCore, app: &App, product_id: &str, tag: O
         sig_url = Some(crate::ce::asset_url(&repo, &release.tag_name, &a.signature));
         signer_key = product.minisign_public_key.clone();
     }
+    let companions = crate::companion::resolve(&product, &release, &core.platform)?;
+    for c in &companions {
+        check_asset_url(&c.url)?;
+        if let Some(u) = &c.sig_url {
+            check_asset_url(u)?;
+        }
+        if c.name == asset.name {
+            return Err(anyhow!("{} 同時符合主程式與附屬檔規則，拒絕安裝", c.name));
+        }
+    }
     let id = core.jobs.next_id.fetch_add(1, Ordering::SeqCst);
     let info = JobInfo {
         id,
@@ -308,7 +321,10 @@ pub async fn enqueue_with(core: &SharedCore, app: &App, product_id: &str, tag: O
         data_schema: release.body.as_deref().and_then(crate::versions::declared_schema),
         notes: release.body.as_deref().map(crate::versions::clip_notes),
         channel: Some(crate::github::classify(&release)),
+        companions,
     };
+    // clear error now rather than after a long download (checked again when the job starts)
+    crate::companion::check_space(&space_needs(core, &info, None))?;
     {
         let mut slots = core.jobs.slots.lock().unwrap();
         slots.push(Slot { info: info.clone(), ctrl: Arc::new(AtomicU8::new(RUN)), running: false });
@@ -457,6 +473,12 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
     let _product_lock = crate::lock::product(&core.paths, &info.product_id)
         .map_err(|e| End::Failed(e.to_string()))?
         .ok_or_else(|| End::Failed(format!("{} 正在由另一個 Create Your World 程序安裝或更新，請稍後再試", info.product_name)))?;
+    let sums_text = match (&info.sums_url, info.companions.is_empty()) {
+        (Some(u), false) => Some(fetch_text(core, u).await.map_err(|e| e.to_string())),
+        _ => None,
+    };
+    let sums_ok = sums_text.as_ref().and_then(|r| r.as_ref().ok()).map(String::as_str);
+    crate::companion::check_space(&space_needs(core, &info, sums_ok)).map_err(|e| End::Failed(format!("{e:#}")))?;
     let file = download(core, app, &info, ctrl).await?;
 
     // ---- verification --------------------------------------------------------------
@@ -482,6 +504,9 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
         return Err(End::Failed(format!("驗證失敗，已刪除下載的檔案：{why}")));
     }
 
+    // ---- companion files: downloaded (or reused from the store) and verified before anything is installed ----
+    let ready = prepare_companions(core, app, id, ctrl, &product, &info, sums_text).await?;
+
     // ---- installation --------------------------------------------------------------
     set_state(core, app, id, JobState::Installing);
     let apps_root = core.paths.apps.clone();
@@ -494,6 +519,32 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
     // large files identical to another version's become links to one shared copy (see `shared`)
     let (paths, owner, d2) = (core.paths.clone(), crate::shared::owner(&info.product_id, &info.tag), dir.clone());
     let shared = tokio::task::spawn_blocking(move || crate::shared::link_version(&paths, &owner, &d2)).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+
+    // companions go into the new version folder (after the shared-store pass, so they are not hashed twice); on
+    // any failure the new version is removed again and the installed versions stay as they were
+    let owner = crate::shared::owner(&info.product_id, &info.tag);
+    let placed = {
+        let (paths, plans, d2, l2, o2) = (core.paths.clone(), info.companions.clone(), dir.clone(), launch.clone(), owner.clone());
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<crate::companion::InstalledCompanion>> {
+            let mut out = vec![];
+            for r in ready {
+                out.push(crate::companion::place(&paths, &plans[r.idx], &r.sha, &d2, &l2, r.reused, r.report)?);
+            }
+            crate::companion::add_refs(&paths, &o2, &out.iter().map(|c| c.sha256.clone()).collect::<Vec<_>>())?;
+            Ok(out)
+        })
+        .await
+        .map_err(|e| anyhow!(e.to_string()))
+        .and_then(|r| r)
+    };
+    let placed = match placed {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = install::uninstall_dir(&dir, info.asset.kind);
+            let _ = crate::shared::release(&core.paths, &owner);
+            return Err(End::Failed(format!("安裝附屬檔失敗（原有版本未受影響）：{e:#}")));
+        }
+    };
 
     let keep = core.settings.read().unwrap().keep_previous_versions as usize;
     let channel = info.channel.unwrap_or_else(|| crate::github::classify_tag(&info.tag, false));
@@ -529,6 +580,7 @@ async fn process(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>) ->
             data_compat: Some(compat.clone()),
             shared: shared.clone(),
             accepted: false,
+            companions: placed.clone(),
         });
         let make = match info.make_default {
             Some(true) => true,
@@ -642,41 +694,61 @@ async fn download(core: &SharedCore, app: &App, info: &JobInfo, ctrl: &Arc<Atomi
 /// The byte transport only (resumable HTTPS download with progress into `jobs` / `topic`). Shared by product
 /// installs and CYW's self-update, which each keep their own job store, state, verification and UI.
 pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManager, topic: &str, info: &JobInfo, ctrl: &Arc<AtomicU8>, part: PathBuf) -> Result<PathBuf, End> {
-    let total = info.total;
-    let mut have = tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0);
+    let mut on = |p: Progress| {
+        if let Some(i) = jobs.with(info.id, p.persist, |s| {
+            s.info.downloaded = p.have;
+            s.info.speed = p.speed;
+            s.info.resumed_from = p.resumed_from;
+            s.info.clone()
+        }) {
+            emit_to(app, topic, &i);
+        }
+    };
+    transfer(core, &info.asset.url, info.total, &part, ctrl, &mut on).await?;
+    Ok(part)
+}
+
+/// Progress of one transfer.
+pub(crate) struct Progress {
+    pub have: u64,
+    pub speed: u64,
+    pub resumed_from: u64,
+    /// Worth writing to the job store (start / end), not just showing.
+    pub persist: bool,
+}
+
+/// Download `url` into `part`, continuing from what `part` already holds (HTTP `Range`). Honors pause / cancel,
+/// gives up after 60 s without data; the `.part` file is kept so the next attempt resumes.
+pub(crate) async fn transfer(core: &SharedCore, url: &str, total: u64, part: &Path, ctrl: &Arc<AtomicU8>, on: &mut (dyn FnMut(Progress) + Send)) -> Result<(), End> {
+    let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
     if total > 0 && have > total {
         have = 0;
-        let _ = tokio::fs::remove_file(&part).await;
+        let _ = tokio::fs::remove_file(part).await;
     }
     if total > 0 && have == total {
-        jobs.with(info.id, false, |s| s.info.downloaded = have);
-        return Ok(part);
+        on(Progress { have, speed: 0, resumed_from: have, persist: false });
+        return Ok(());
     }
     #[cfg(any(debug_assertions, feature = "test-feed"))]
-    if let Some(src) = crate::github::test_file_url(&info.asset.url) {
-        // integration tests: a local release folder stands in for GitHub (debug builds only)
-        tokio::fs::copy(&src, &part).await?;
-        let n = tokio::fs::metadata(&part).await?.len();
-        jobs.with(info.id, true, |s| s.info.downloaded = n);
-        if total > 0 && n != total {
-            return Err(End::Failed(format!("下載不完整（{n}/{total} 位元組）")));
-        }
-        return Ok(part);
+    if let Some(src) = crate::github::test_file_url(url) {
+        // tests: a local release folder stands in for GitHub (debug / test-feed builds only)
+        let cut = std::env::var("PIKARA_CYW_TEST_FEED_CUT").ok().and_then(|v| v.parse().ok());
+        return copy_local(&src, part, total, have, ctrl, cut, on).await;
     }
 
-    let mut req = core.http.get(&info.asset.url).header(ACCEPT, "application/octet-stream");
+    let mut req = core.http.get(url).header(ACCEPT, "application/octet-stream");
     if have > 0 {
         req = req.header(RANGE, format!("bytes={have}-"));
     }
     let resp = req.send().await.map_err(|e| End::Failed(format!("下載失敗：{}", crate::github::short_err(&e))))?;
     let status = resp.status();
     let mut file = if status == StatusCode::PARTIAL_CONTENT && have > 0 {
-        tokio::fs::OpenOptions::new().append(true).open(&part).await?
+        tokio::fs::OpenOptions::new().append(true).open(part).await?
     } else if status.is_success() {
         have = 0; // server ignored the range: start over
-        tokio::fs::File::create(&part).await?
+        tokio::fs::File::create(part).await?
     } else if status == StatusCode::RANGE_NOT_SATISFIABLE {
-        let _ = tokio::fs::remove_file(&part).await;
+        let _ = tokio::fs::remove_file(part).await;
         return Err(End::Failed("伺服器拒絕續傳，已清除暫存檔，請按「重試」重新下載".into()));
     } else {
         return Err(End::Failed(format!("下載失敗：HTTP {}", status.as_u16())));
@@ -688,10 +760,7 @@ pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManage
     let mut last_bytes = have;
     let mut speed: f64 = 0.0;
     let mut idle = 0u32;
-    jobs.with(info.id, false, |s| {
-        s.info.resumed_from = resumed_from;
-        s.info.downloaded = have;
-    });
+    on(Progress { have, speed: 0, resumed_from, persist: false });
 
     loop {
         match ctrl.load(Ordering::SeqCst) {
@@ -731,13 +800,7 @@ pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManage
             speed = if speed == 0.0 { inst } else { speed * 0.7 + inst * 0.3 };
             last_emit = Instant::now();
             last_bytes = have;
-            if let Some(i) = jobs.with(info.id, false, |s| {
-                s.info.downloaded = have;
-                s.info.speed = speed as u64;
-                s.info.clone()
-            }) {
-                emit_to(app, topic, &i);
-            }
+            on(Progress { have, speed: speed as u64, resumed_from, persist: false });
         }
     }
     file.flush().await?;
@@ -745,13 +808,247 @@ pub(crate) async fn fetch_to(core: &SharedCore, app: &App, jobs: &DownloadManage
     if total > 0 && have != total {
         return Err(End::Failed(format!("下載不完整（{have}/{total} 位元組），可按「重試」繼續")));
     }
-    if let Some(i) = jobs.with(info.id, true, |s| {
-        s.info.downloaded = have;
+    on(Progress { have, speed: 0, resumed_from, persist: true });
+    Ok(())
+}
+
+/// Test feed (debug / test-feed builds only): copy a local file the way a download would arrive — resuming from
+/// `have`, honoring pause / cancel. `PIKARA_CYW_TEST_FEED_CUT=<bytes>` breaks every attempt on a file larger than
+/// that after that many bytes ("connection lost"), to test resume and retry.
+#[cfg(any(debug_assertions, feature = "test-feed"))]
+async fn copy_local(src: &Path, part: &Path, total: u64, mut have: u64, ctrl: &Arc<AtomicU8>, cut: Option<u64>, on: &mut (dyn FnMut(Progress) + Send)) -> Result<(), End> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let len = tokio::fs::metadata(src).await?.len();
+    if have > len {
+        have = 0;
+    }
+    let mut input = tokio::fs::File::open(src).await?;
+    input.seek(std::io::SeekFrom::Start(have)).await?;
+    let mut out = if have > 0 { tokio::fs::OpenOptions::new().append(true).open(part).await? } else { tokio::fs::File::create(part).await? };
+    let resumed_from = have;
+    on(Progress { have, speed: 0, resumed_from, persist: false });
+    let cut = cut.filter(|n| *n > 0 && len > *n);
+    let mut buf = vec![0u8; 1 << 20];
+    let mut this_run = 0u64;
+    loop {
+        match ctrl.load(Ordering::SeqCst) {
+            PAUSE => {
+                out.flush().await?;
+                return Err(End::Paused);
+            }
+            CANCEL => return Err(End::Canceled),
+            _ => {}
+        }
+        let mut want = buf.len();
+        if let Some(c) = cut {
+            if this_run >= c {
+                out.flush().await?;
+                on(Progress { have, speed: 0, resumed_from, persist: true });
+                return Err(End::Failed(format!("連線中斷（測試來源：每次最多傳 {c} 位元組），可按「重試」從中斷處繼續")));
+            }
+            want = want.min((c - this_run) as usize);
+        }
+        let n = input.read(&mut buf[..want]).await?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n]).await?;
+        have += n as u64;
+        this_run += n as u64;
+        on(Progress { have, speed: 0, resumed_from, persist: false });
+    }
+    out.flush().await?;
+    on(Progress { have, speed: 0, resumed_from, persist: true });
+    if total > 0 && have != total {
+        return Err(End::Failed(format!("下載不完整（{have}/{total} 位元組）")));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------ companions
+
+/// Download attempts per companion file (each resumes from the `.part` of the previous one).
+const COMPANION_ATTEMPTS: u32 = 4;
+
+fn retry_delay(attempt: u32) -> Duration {
+    Duration::from_secs((1u64 << attempt.saturating_sub(1).min(3)).min(8))
+}
+
+/// `.part` of a companion download, named by its expected content so an interrupted download is resumed by any
+/// later install that needs the same file.
+fn companion_part(paths: &crate::paths::Paths, plan: &crate::companion::CompanionPlan, expected: Option<&str>) -> PathBuf {
+    let key = match expected {
+        Some(sha) => sha.to_string(),
+        None => format!("{}-{}", sanitize_component(&plan.name), plan.size),
+    };
+    paths.downloads.join(format!("companion-{}-{key}.part", sanitize_component(&plan.id)))
+}
+
+/// What a job will write, per folder (see `companion::check_space`, which adds up folders on one volume).
+pub fn space_needs(core: &crate::hub::Core, info: &JobInfo, sums: Option<&str>) -> Vec<(PathBuf, u64)> {
+    let part_len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    let main_part = core.paths.downloads.join(format!(
+        "{}-{}-{}.part",
+        crate::source::fs_key(&info.product_id),
+        sanitize_component(&info.tag),
+        sanitize_component(&info.asset.name)
+    ));
+    let mut needs = vec![(core.paths.downloads.clone(), info.total.saturating_sub(part_len(&main_part)))];
+    // installed size: a single file is copied once; archives / installers unpack to (roughly) up to 3×
+    let factor = match info.asset.kind {
+        install::InstallKind::Portable | install::InstallKind::AppImage => 1,
+        _ => 3,
+    };
+    needs.push((core.paths.apps.clone(), info.total.saturating_mul(factor)));
+    let store = crate::companion::store_dir(&core.paths);
+    let other_volume = crate::companion::volume_key(&store) != crate::companion::volume_key(&core.paths.downloads);
+    for c in &info.companions {
+        let expected = crate::companion::expected_sha(c, sums).ok().flatten().or_else(|| c.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase));
+        if expected.as_deref().is_some_and(|sha| crate::companion::lookup(&core.paths, sha, c.size).is_some()) {
+            continue; // already stored: placed with a hard link, nothing to download
+        }
+        let part = companion_part(&core.paths, c, expected.as_deref());
+        needs.push((core.paths.downloads.clone(), c.size.saturating_sub(part_len(&part))));
+        if other_volume {
+            needs.push((store.clone(), c.size));
+        }
+    }
+    needs
+}
+
+/// A companion ready to be placed: in the store and verified.
+pub(crate) struct ReadyCompanion {
+    idx: usize,
+    sha: String,
+    reused: bool,
+    report: VerifyReport,
+}
+
+fn set_companion(core: &SharedCore, app: &App, id: u64, idx: usize, persist: bool, f: impl FnOnce(&mut crate::companion::CompanionPlan)) {
+    if let Some(info) = core.jobs.with(id, persist, |s| {
+        if let Some(c) = s.info.companions.get_mut(idx) {
+            f(c);
+        }
         s.info.clone()
     }) {
-        emit_to(app, topic, &i);
+        emit(app, &info);
     }
-    Ok(part)
+}
+
+/// Verify a companion file (hashing on a worker thread).
+async fn verify_companion(core: &SharedCore, plan: &crate::companion::CompanionPlan, product: &crate::catalog::Product, file: &Path, sums: &Option<Result<String, String>>) -> Result<VerifyReport, End> {
+    let key = product.minisign_public_key.clone();
+    let sig = match (&key, &plan.sig_url) {
+        (Some(_), Some(u)) => Some(fetch_text(core, u).await.map_err(|e| e.to_string())),
+        _ => None,
+    };
+    let (plan, file, sums, require_sums) = (plan.clone(), file.to_path_buf(), sums.clone(), product.require_checksum_file);
+    tokio::task::spawn_blocking(move || -> anyhow::Result<VerifyReport> {
+        let sha = verify::sha256_file(&file)?;
+        let proofs = crate::companion::Proofs {
+            sums: sums.as_ref().map(|r| r.as_ref().map(String::as_str).map_err(Clone::clone)),
+            require_sums,
+            key: key.as_deref(),
+            sig,
+        };
+        Ok(crate::companion::evaluate(&plan, &file, &sha, &proofs))
+    })
+    .await
+    .map_err(|e| End::Failed(e.to_string()))?
+    .map_err(|e| End::Failed(format!("{e:#}")))
+}
+
+/// Bring every companion of the job into the store, verified: reuse a stored blob with the expected content (after
+/// re-verifying it), otherwise download it (resuming, with retries) and verify it. A file that fails verification
+/// is deleted and the job fails before anything is installed.
+async fn prepare_companions(core: &SharedCore, app: &App, id: u64, ctrl: &Arc<AtomicU8>, product: &crate::catalog::Product, info: &JobInfo, sums: Option<Result<String, String>>) -> Result<Vec<ReadyCompanion>, End> {
+    let mut ready = vec![];
+    for (idx, plan) in info.companions.iter().enumerate() {
+        let sums_ok = sums.as_ref().and_then(|r| r.as_ref().ok()).map(String::as_str);
+        let expected = crate::companion::expected_sha(plan, sums_ok).map_err(|e| End::Failed(format!("{e:#}")))?;
+        if let Some(blob) = expected.as_deref().and_then(|sha| crate::companion::lookup(&core.paths, sha, plan.size)) {
+            set_companion(core, app, id, idx, false, |c| c.state = crate::companion::CompanionState::Verifying);
+            let report = verify_companion(core, plan, product, &blob, &sums).await?;
+            if !report.any_failed() && Some(report.sha256.as_str()) == expected.as_deref() {
+                let sha = report.sha256.clone();
+                let r2 = report.clone();
+                set_companion(core, app, id, idx, true, |c| {
+                    c.state = crate::companion::CompanionState::Reused;
+                    c.sha256 = Some(sha);
+                    c.downloaded = c.size;
+                    c.verification = Some(r2);
+                });
+                ready.push(ReadyCompanion { idx, sha: report.sha256.clone(), reused: true, report });
+                continue;
+            }
+            // the stored copy no longer matches (changed on disk): drop it and download again
+            crate::companion::forget(&core.paths, expected.as_deref().unwrap_or_default());
+        }
+
+        let part = companion_part(&core.paths, plan, expected.as_deref());
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0).min(plan.size);
+            set_companion(core, app, id, idx, true, |c| {
+                c.state = crate::companion::CompanionState::Downloading;
+                c.attempts = attempt;
+                c.resumed_from = have;
+                c.downloaded = have;
+            });
+            let mut on = |p: Progress| {
+                if let Some(i) = core.jobs.with(id, p.persist, |s| {
+                    if let Some(c) = s.info.companions.get_mut(idx) {
+                        c.downloaded = p.have;
+                        c.resumed_from = p.resumed_from;
+                    }
+                    s.info.speed = p.speed;
+                    s.info.clone()
+                }) {
+                    emit(app, &i);
+                }
+            };
+            match transfer(core, &plan.url, plan.size, &part, ctrl, &mut on).await {
+                Ok(()) => break,
+                Err(End::Failed(msg)) if attempt < COMPANION_ATTEMPTS => {
+                    let _ = msg;
+                    tokio::time::sleep(retry_delay(attempt)).await;
+                }
+                Err(End::Failed(msg)) => {
+                    set_companion(core, app, id, idx, true, |c| c.state = crate::companion::CompanionState::Failed);
+                    return Err(End::Failed(format!("附屬檔 {} 下載失敗（已重試 {} 次，已下載的部分會保留，重試時從中斷處繼續）：{msg}", plan.name, attempt - 1)));
+                }
+                Err(other) => return Err(other),
+            }
+        }
+
+        set_companion(core, app, id, idx, false, |c| c.state = crate::companion::CompanionState::Verifying);
+        let report = verify_companion(core, plan, product, &part, &sums).await?;
+        let mismatch = expected.as_deref().is_some_and(|e| e != report.sha256);
+        if report.any_failed() || mismatch {
+            let _ = std::fs::remove_file(&part);
+            let why = if mismatch { "SHA-256 與發布記錄不符".to_string() } else { crate::companion::first_failure(&report) };
+            let r2 = report.clone();
+            set_companion(core, app, id, idx, true, |c| {
+                c.state = crate::companion::CompanionState::Failed;
+                c.verification = Some(r2);
+            });
+            return Err(End::Failed(format!("附屬檔 {} 驗證失敗，已刪除下載的檔案，沒有安裝任何東西：{why}", plan.name)));
+        }
+        let (paths, p2, sha, f) = (core.paths.clone(), plan.clone(), report.sha256.clone(), part.clone());
+        tokio::task::spawn_blocking(move || crate::companion::adopt(&paths, &p2, &sha, &f))
+            .await
+            .map_err(|e| End::Failed(e.to_string()))?
+            .map_err(|e| End::Failed(format!("{e:#}")))?;
+        let (sha, r2) = (report.sha256.clone(), report.clone());
+        set_companion(core, app, id, idx, true, |c| {
+            c.state = crate::companion::CompanionState::Ready;
+            c.sha256 = Some(sha);
+            c.verification = Some(r2);
+        });
+        ready.push(ReadyCompanion { idx, sha: report.sha256.clone(), reused: false, report });
+    }
+    Ok(ready)
 }
 
 #[cfg(test)]
@@ -775,5 +1072,58 @@ mod restore_tests {
         let on_disk = std::fs::read_to_string(&f).unwrap();
         assert!(!on_disk.contains("self-update") && on_disk.contains("runX"), "{on_disk}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod transfer_tests {
+    use super::*;
+
+    /// A transfer cut off mid-way keeps its `.part`; the next attempt continues from there (no byte re-read from
+    /// the start) and the result is byte-identical.
+    #[tokio::test]
+    async fn interrupted_copy_resumes_from_the_part_file() {
+        let dir = crate::testhttp::tmpdir("resume");
+        let src = dir.join("pack.bin");
+        let data: Vec<u8> = (0..(3 * 1024 * 1024 + 123)).map(|i| (i * 7 % 251) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let part = dir.join("pack.part");
+        let ctrl = Arc::new(AtomicU8::new(RUN));
+        let total = data.len() as u64;
+        let mut starts = vec![];
+        let mut attempts = 0;
+        loop {
+            attempts += 1;
+            let have = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            let mut on = |p: Progress| {
+                if !p.persist && p.have == p.resumed_from {
+                    starts.push(p.resumed_from);
+                }
+            };
+            match copy_local(&src, &part, total, have, &ctrl, Some(1024 * 1024), &mut on).await {
+                Ok(()) => break,
+                Err(End::Failed(m)) => assert!(m.contains("連線中斷"), "{m}"),
+                Err(_) => panic!("unexpected end"),
+            }
+            assert!(attempts < 10);
+        }
+        assert_eq!(attempts, 4, "1 MiB per attempt: 3 cut attempts + the last one");
+        assert_eq!(starts, vec![0, 1 << 20, 2 << 20, 3 << 20], "each attempt resumed where the previous stopped");
+        assert_eq!(std::fs::read(&part).unwrap(), data);
+        // a .part longer than the source is discarded, not appended to
+        std::fs::write(&part, vec![0u8; data.len() + 10]).unwrap();
+        let mut on = |_: Progress| {};
+        copy_local(&src, &part, total, data.len() as u64 + 10, &ctrl, None, &mut on).await.ok().unwrap();
+        assert_eq!(std::fs::read(&part).unwrap(), data);
+        // cancel stops at once
+        ctrl.store(CANCEL, Ordering::SeqCst);
+        std::fs::remove_file(&part).unwrap();
+        assert!(matches!(copy_local(&src, &part, total, 0, &ctrl, None, &mut on).await, Err(End::Canceled)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn retry_back_off() {
+        assert_eq!([1, 2, 3, 4, 9].map(|a| retry_delay(a).as_secs()), [1, 2, 4, 8, 8]);
     }
 }

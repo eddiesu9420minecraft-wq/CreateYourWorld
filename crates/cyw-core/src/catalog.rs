@@ -64,6 +64,10 @@ pub struct Product {
     /// accepted version is always kept for rollback.
     #[serde(default)]
     pub accept_before_prune: bool,
+    /// Extra release files installed with the program (asset packs, models), each with its own identity and
+    /// content-addressed storage; see `companion` and `docs/companion-assets.md`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<crate::companion::CompanionSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

@@ -71,6 +71,8 @@ pub fn select_asset(product: &Product, release: &GhRelease, plat: &Platform) -> 
         .assets
         .iter()
         .filter(|a| !ignore.iter().any(|r| r.is_match(&a.name)))
+        // a companion file (asset pack, model) is never the program package
+        .filter(|a| !crate::companion::claims(product, &a.name))
         .collect();
 
     // Catalog rules. Under Rosetta also accept x86_64 rules as a fallback.
@@ -226,7 +228,7 @@ mod tests {
             id: "x".into(), legacy_ids: vec![], name: "x".into(), tagline: String::new(), description: String::new(), repo: None, glyph: None,
             assets: Default::default(), ignore_assets: vec![], minisign_public_key: None,
             category: Default::default(), cli: None, default_channel: None, plugin_index: None, data: None,
-            icon: None, i18n: Default::default(), require_checksum_file: false, accept_before_prune: false,
+            icon: None, i18n: Default::default(), require_checksum_file: false, accept_before_prune: false, companions: vec![],
         };
         let r = release(&["App_1.0.0_aarch64.dmg", "App_1.0.0_x64.dmg", "App_1.0.0_x64-setup.exe", "App_1.0.0_amd64.AppImage", "App_x64.app.tar.gz.sig"]);
         assert_eq!(select_asset(&p, &r, &plat("macos", "aarch64")).unwrap().name, "App_1.0.0_aarch64.dmg");

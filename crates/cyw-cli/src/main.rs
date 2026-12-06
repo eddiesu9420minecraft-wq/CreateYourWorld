@@ -578,8 +578,24 @@ async fn wait_job(jobs: &cyw_core::downloads::DownloadManager, out: &Out, id: u6
     });
     let mut last_decile = -1i64;
     let mut last_state = None;
+    let mut companion_seen: Vec<(cyw_core::companion::CompanionState, u32)> = vec![];
     loop {
         let info = jobs.list().into_iter().find(|j| j.id == id).ok_or_else(|| anyhow!("job {id} vanished"))?;
+        // companion files (asset packs, …): one line per state change
+        companion_seen.resize(info.companions.len(), (cyw_core::companion::CompanionState::Pending, 0));
+        for (c, seen) in info.companions.iter().zip(companion_seen.iter_mut()) {
+            if (c.state, c.attempts) != *seen {
+                *seen = (c.state, c.attempts);
+                if !out.quiet && !out.json {
+                    let extra = match c.state {
+                        cyw_core::companion::CompanionState::Downloading if c.attempts > 1 => format!(" (attempt {}, resuming at {})", c.attempts, fmt_bytes(c.resumed_from)),
+                        cyw_core::companion::CompanionState::Downloading if c.resumed_from > 0 => format!(" (resuming at {})", fmt_bytes(c.resumed_from)),
+                        _ => String::new(),
+                    };
+                    out.info(&format!("companion {} {} [{}]: {}{extra}", c.id, c.name, fmt_bytes(c.size), status(&c.state)));
+                }
+            }
+        }
         if last_state != Some(info.state) {
             match info.state {
                 JobState::Verifying => {
@@ -625,7 +641,7 @@ async fn wait_job(jobs: &cyw_core::downloads::DownloadManager, out: &Out, id: u6
 
 fn job_json(j: &JobInfo) -> Value {
     json!({"job": j.id, "package": j.product_id, "version": j.tag, "state": j.state, "asset": j.asset.name, "bytes": j.total,
-        "verification": j.verification, "error": j.error})
+        "verification": j.verification, "error": j.error, "companions": j.companions})
 }
 
 async fn install_cmd(core: &SharedCore, app: &App, out: &Out, name: &str, tag: Option<String>, dry_run: bool) -> anyhow::Result<(i32, Value)> {

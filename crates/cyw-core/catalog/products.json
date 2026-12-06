@@ -77,7 +77,21 @@
     },
     "data": {
       "env": "PIKARA_STUDIO_DATA"
-    }
+    },
+    "companions": [
+      {
+        "id": "pikara-assets",
+        "pattern": "^pikara-assets(?:_(?P<sha256>[0-9a-f]{16}))?\\.pak$",
+        "place": {
+          "base": "launch-dir",
+          "path": "pikara-assets.pak"
+        },
+        "env": "PIKARA_ASSET_PACK",
+        "required": true,
+        "since": "v0.4.0-alpha",
+        "maxSize": 4294967296
+      }
+    ]
   },
   {
     "id": "runX",

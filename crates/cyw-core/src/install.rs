@@ -74,6 +74,9 @@ pub struct InstalledVersion {
     /// `launch::accept`). Products with `acceptBeforePrune` remove expired versions only after that.
     #[serde(default)]
     pub accepted: bool,
+    /// Companion files installed with this version (see `companion`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<crate::companion::InstalledCompanion>,
 }
 
 impl InstalledVersion {
