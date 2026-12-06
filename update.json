@@ -1,26 +1,26 @@
 {
   "product": "create-your-world",
-  "version": "0.1.3-alpha",
-  "notes": "**Create Your World. · Free Forever. — by pikara™**\n\n### 新增：開發工具與 runX\n- 「所有應用程式」新增「全部／應用程式／開發工具」分頁。\n- 新產品 **runX**（原創程式語言與 AOT 原生編譯器 runxc），列在「開發工具」。\n  - 預設使用 Alpha 頻道。\n  - 安裝前必須通過 GitHub digest、SHA256SUMS 與 Pikara 發布金鑰簽章三項驗證。\n- **加入 PATH**：\n  - 把命令列工具目前版本的執行檔複製到 CYW 的 `bin` 資料夾，並把該資料夾加入**使用者** PATH，不需要系統管理員權限。\n  - 更新、切換版本、回復與解除安裝時都會自動跟著處理。\n  - 加入後請開新的終端機視窗。\n- 命令列工具沒有視窗，所以提供「加入 PATH／從 PATH 移除」與「開啟資料夾」，而不是「開啟」。\n\n### 新增：介面動畫\n- 頁面切換、側邊欄、卡片、對話框、通知與進度條都有動畫。動畫只使用 transform／opacity，閒置時不耗用資源。\n- 「設定 → 介面 → 介面動畫」可以選擇：跟隨系統（預設，遵守系統的「減少動態效果」）、開啟或關閉。\n\n### 驗證\n- CI（Windows、Linux、macOS ARM64／x64）與 DNS 竄改測試都通過。\n- 隔離環境中的 runX 安裝、更新、回復、PATH 與解除安裝測試：18/18 通過。\n- 介面動畫測試：26/26 通過。\n\n### 已知限制\n- **macOS 版沒有 Apple 簽章，也未經公證**；macOS 的自動更新與 PATH 功能（`~/.local/bin`）尚未在 Mac 實機上測試。\n- 加入 PATH 時寫入使用者真實 PATH 的步驟，自動測試是在測試用登錄機碼上驗證的。\n\n所有檔案的校驗值列在 `SHA256SUMS.txt`。安裝包以 Pikara 發布金鑰簽章（minisign，金鑰 ID `13216449EEB947A5`）。\n",
-  "pub_date": "2026-11-28T03:59:38Z",
+  "version": "0.2.0-alpha",
+  "notes": "**Create Your World. · Free Forever. — by pikara™**\n\nv0.2.0-alpha 是 Create Your World 的第一個「多版本」版本，也是第一次附上命令列工具 `cyw`。完整變更見 `CHANGELOG.md`。\n\n### 新增：產品與版本分開管理\n- 每個產品一張卡片：圖示、名稱、簡短說明、安裝狀態，以及「開啟／安裝／管理版本／詳細資料」。首頁不再列出版本資訊。\n- 每個產品有自己的**版本管理**頁面：\n  - 可同時安裝多個版本，並選擇預設啟動版本。\n  - 支援 Stable、Beta、Alpha、Nightly 四個頻道。\n  - 可回復，也可只解除安裝其中一個版本。\n  - 每個版本顯示大小、發布日期、更新說明與驗證狀態。\n- 更新不再覆蓋舊版本。\n- Beta、Alpha、Nightly 預設使用與正式版**分開的資料**。\n- 資料格式較舊的版本不會開啟已升級過的資料：會拒絕啟動，或改用獨立的資料。\n- AI 模型與執行環境的共用資料夾；不同版本中相同的大型檔案只佔一份空間。\n\n### 新增：命令列工具 `cyw`\n- 和視窗共用同一套核心。\n- 支援 `cyw versions`、`cyw install 產品@版本`、`cyw run 產品@版本`、`cyw use`、`cyw uninstall`，以及 `--json`。\n- 適合在 SSH 與 CI 中使用。\n- 安裝時可以選擇把 `cyw` 加入使用者 PATH。\n\n### 新增：反饋中心、法律與隱私中心\n- 反饋中心：撰寫反饋，自動遮蔽個人資料，上傳前可完整預覽。\n- 產品 App 可以用 `--open-feedback` 直接開啟反饋頁面。\n- 法律與隱私中心：檢視條款（**草稿**），並在本機記錄同意。\n- **本版本沒有啟用任何線上服務**：送出反饋、帳號、開發者中心與 CE 社群模式都停用，也不會連線。\n\n### Create Your World 自身更新\n- CYW 自己的更新與產品版本管理**完全分開**，有各自的工作、狀態與畫面，只能用 `cyw self update` 或「更新管理」中的 CYW 卡片進行。\n- 更新資訊（`update.json`）和安裝包都必須有 Pikara 發布金鑰的簽章。\n\n### 從 v0.1.x 升級\n- 已安裝的軟體與設定會自動遷移：不重新下載、不搬移安裝資料夾、不刪除任何專案或使用者資料。\n\n### 已知限制\n- **macOS 版沒有 Apple 簽章，也未經公證。** Linux 不支援自動更新。\n- 從 v0.1.3-alpha 自動升級的端到端測試，是在 CI 的一次性 Windows 虛擬機上，用 v0.1.3-alpha 原始碼加上測試更新來源建置的版本進行的（見 `docs/TESTING.md`）。發布用的 Pikara 簽章在離線環境進行。\n\n所有檔案的校驗值列在 `SHA256SUMS.txt`。安裝包以 Pikara 發布金鑰簽章（minisign，金鑰 ID `13216449EEB947A5`）。\n",
+  "pub_date": "2026-12-06T00:27:46Z",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/eddiesu9420minecraft-wq/CreateYourWorld/releases/download/v0.1.3-alpha/CreateYourWorld_0.1.3-alpha_macos-arm64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbFI3bnVTV1FoRTJwWWhVK05UL2VSNStCL016bW90NVo3VWpDQm1xRUVKK1gvV3ZVZ05BRTFmekpLbWd1QXA4T2hTR0loMFJOKyt2S2pnNnJEWFRuWFBlVDNXTHdRY1FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODM4MTk4CWZpbGU6Q3JlYXRlIFlvdXIgV29ybGQuYXBwLnRhci5negl2ZXJzaW9uOjAuMS4zLWFscGhhCmVJU1I3Z1FKUlJ0b3ArTEdYWUZJYjk3Nm94eXg0ekZoeWZMSkRRN3JndzNLN3AzUUdPNVdtK29TclZJU3dRSXA0TmJ5L1E5MnM1dUhqZnVhQ1J0L0J3PT0K",
-      "sha256": "d89884183f1b62fbf70387c7d8536a817138fc584be75fb4bdda5b0d47d2eaa8",
-      "size": 19157278
+      "url": "https://github.com/eddiesu9420minecraft-wq/CreateYourWorld/releases/download/v0.2.0-alpha/CreateYourWorld_0.2.0-alpha_macos-arm64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbFI3bnVTV1FoRTBxbDlHbE92bmVsUTZ6bTZqeHlNQ0pwUFlrczBaTUMyTU9sTVF1dkVZbGIxTUxHamtUenRmTDV3SUZuN2RvN0EwNHFmNy9Qa25PcnBrRnF3eTVYY3cwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTE2ODUyCWZpbGU6Q3JlYXRlWW91cldvcmxkXzAuMi4wLWFscGhhX21hY29zLWFybTY0LmFwcC50YXIuZ3oKVWdZVTlRSDhTZWRVYTRoTmVUd2JKK0hneDEwYXdrS2ZQTWMxdEV3Qm5mT0IxdU9hdHVCNlVzeTB4QndzS2o3TjVEcXpkOUZhWldLdnpsTUx2Q2xOQ1E9PQo=",
+      "sha256": "2d31a1e30ec301f233fba115ad426b1d21cace3157da357cb36ba03aa740443e",
+      "size": 24276239
     },
     "darwin-x86_64": {
-      "url": "https://github.com/eddiesu9420minecraft-wq/CreateYourWorld/releases/download/v0.1.3-alpha/CreateYourWorld_0.1.3-alpha_macos-x64.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbFI3bnVTV1FoRThtcTkyb0pYNW9SbjZSd2FjQ01yeUZwMmtsL3BSMmkzN0NSWS9IOUgyMXB3Y3pPZ0RRc0hFazU2OEJndmI2TU9zRkpwTHJSRkFiMnJPNFZKNTVXK3dRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODM4MTc0CWZpbGU6Q3JlYXRlIFlvdXIgV29ybGQuYXBwLnRhci5negl2ZXJzaW9uOjAuMS4zLWFscGhhClduc0EzOE5XazcvRjhwRnlQM20vaU9ZYmxWWmpzMXhRdkprMUF4VHhySTRKRFRGZlZKSFJUZXYyeE1KVnNXZjYzV1l0SmszeC9KYzNzQW1LdjkyL0F3PT0K",
-      "sha256": "3ac0b0bdde06cef0500fe2b211011c7fe1b36b0abcb803cc9a82c5f7ef14665c",
-      "size": 19389580
+      "url": "https://github.com/eddiesu9420minecraft-wq/CreateYourWorld/releases/download/v0.2.0-alpha/CreateYourWorld_0.2.0-alpha_macos-x64.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbFI3bnVTV1FoRTZUQ3B2N0l4RWluSWI2T3RHcERrUXdRclQzZkh4K0RYaHl2SkVkeFhidGl0TC9ZUU5GYndIRUtIaE5Md1A1RHdKQnV6aTErM3k3N1A3eHFzR0k5S1EwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTE2ODU1CWZpbGU6Q3JlYXRlWW91cldvcmxkXzAuMi4wLWFscGhhX21hY29zLXg2NC5hcHAudGFyLmd6Cno4M1pJcDZqRFpFT1FmdWplMkEyRFp1bzdBeU1VZUV1OFdxM1dKZ1Z4d3A3MmpiNmpYUEk1UE9xcm9DODJOVXZlYWNuc0hkamNOUTF5RExhbS9qdEFRPT0K",
+      "sha256": "ff34188e4a9a46ee4b9aecc35110f2f275da8b8057d6e953af7e14e9df02d557",
+      "size": 24903940
     },
     "windows-x86_64": {
-      "url": "https://github.com/eddiesu9420minecraft-wq/CreateYourWorld/releases/download/v0.1.3-alpha/CreateYourWorld_0.1.3-alpha_windows-x64-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbFI3bnVTV1FoRTY5dTVRQWxySEo5ZnljM2haTHNNK2E0V2RGdmdrbFQ0QUFjLzNPS2wzaXNndnJTREJrdzl4anJienhnUDNudHhSQVVwOENPZldxRmpIeUVVMU16YkFNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODM4MjM4CWZpbGU6Q3JlYXRlIFlvdXIgV29ybGRfMC4xLjMtYWxwaGFfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMS4zLWFscGhhCnQ5Qlo0ZUJ1MUFZdTFQTGlrdTRwQlpEaG81ZHhlOEZ3V21JcTFkKy94L1BTenBIQlJvWEpDTjdLMXloNWdocHJDWmJqMTk1Q0hZUFlsbDZ1ZEJ0N0JRPT0K",
-      "sha256": "883e530dcf830f7ea4a50ba38dad447c79621b410f51155d5535370bda41ecd1",
-      "size": 18331785
+      "url": "https://github.com/eddiesu9420minecraft-wq/CreateYourWorld/releases/download/v0.2.0-alpha/CreateYourWorld_0.2.0-alpha_windows-x64-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbFI3bnVTV1FoRTZHYTRvVmJaV2s5RFo0b3lxeW1EeDVRdk0vWVJIMnpiSUxmVzNEaDdtZkZXUEhnckNQbkFiRUx2NHpCNEJXaG8xb3lwTmx4bzVaczB4MG0ybDJqVVFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NTE2ODU3CWZpbGU6Q3JlYXRlWW91cldvcmxkXzAuMi4wLWFscGhhX3dpbmRvd3MteDY0LXNldHVwLmV4ZQo0S2pBVFV0Q0dLN2ZuSXVCVU5zNEp5VjJyNko5U05xNjdWdlh5TXZNTUJKT21RdldiYXZEZEN0K05DcGxDdWpsMGNRQzE1QzA1bXRpTXZGbHdDTzhCZz09Cg==",
+      "sha256": "495b556273e6b32e2bff687383b0ff5c0c0887fcd4b8230f40046db549a6f891",
+      "size": 21815750
     }
   }
 }
