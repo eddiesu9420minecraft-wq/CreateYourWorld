@@ -4,6 +4,20 @@ All notable changes to Create Your World. Versions follow SemVer; `-alpha` build
 
 ## [Unreleased]
 
+### Added — companion assets (generic, all Pikara software)
+- Catalog field `companions`: extra release files (asset packs, models, data) installed with a product, per
+  platform or shared by all, with their own id / version (content SHA-256), placement in the version folder and/or
+  an environment variable at launch. Format: `docs/companion-assets.md`.
+- Verified at least as strictly as the program: GitHub digest + `SHA256SUMS` (one must prove the SHA-256, both must
+  agree), a valid `.sig` when the product has `minisignPublicKey`, pack-id-in-name check.
+- Content-addressed store `<data>/companions/blobs/<sha256>` shared by versions (hard links); an update whose
+  companion did not change downloads nothing (the stored copy is re-verified first). Resumable downloads with
+  4 attempts and back-off; free space checked per volume before anything is downloaded; any failure leaves every
+  installed version as it was.
+- Pikara Science Studio declares `pikara-assets.pak` (or `pikara-assets_<first 16 hex of its SHA-256>.pak`) for
+  v0.4.0-alpha and later: placed next to the program and announced as `PIKARA_ASSET_PACK`.
+- Test report: `docs/companion-assets-TEST_REPORT.md`; end-to-end script `tools/test/companion/companion-e2e.mjs`.
+
 ### Added — RunLlama in the official catalog
 - **RunLlama** (local AI model manager, MIT) is an official product: official icon, name, version list and a
   description in Traditional Chinese, Simplified Chinese and English (GUI follows the system language; `cyw info`
